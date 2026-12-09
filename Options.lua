@@ -9,6 +9,9 @@ local Border = UI.Border
 local SetEdgesColor = UI.SetEdgesColor
 local MakeText = UI.MakeText
 
+local COMBEE_ICON_64  = "Interface\\AddOns\\Combee\\Media\\CombeeIcon64"
+local COMBEE_ICON_128 = "Interface\\AddOns\\Combee\\Media\\CombeeIcon128"
+
 local win
 local controls = {}
 local themeUpdaters = {}
@@ -809,8 +812,13 @@ local function BuildWindow()
 
     RegisterThemed(function() ns.ApplyChrome(win, "window") end)
 
+    local titleIcon = win:CreateTexture(nil, "ARTWORK")
+    titleIcon:SetTexture(COMBEE_ICON_128)
+    titleIcon:SetSize(34, 34)
+    titleIcon:SetPoint("TOPLEFT", 18, -12)
+
     local title = MakeText(win, 15, cur.text, "LEFT", true)
-    title:SetPoint("TOPLEFT", 20, -15)
+    title:SetPoint("TOPLEFT", titleIcon, "TOPRIGHT", 8, -2)
     RegisterThemed(function(th)
         title:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
         title:SetText(th.accentHex .. "Combee|r")
@@ -1589,10 +1597,10 @@ local function InitMinimapButton()
     bg:SetPoint("TOPLEFT", 7.5, -6)
 
     local icon = minimapBtn:CreateTexture(nil, "ARTWORK")
-    icon:SetTexture(132349)
-    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    icon:SetSize(17, 17)
-    icon:SetPoint("TOPLEFT", 7.5, -7)
+    icon:SetTexture(COMBEE_ICON_64)
+    icon:SetTexCoord(0.14, 0.90, 0.10, 0.86)
+    icon:SetSize(18, 18)
+    icon:SetPoint("CENTER", bg, "CENTER", 0, 0)
 
     local border = minimapBtn:CreateTexture(nil, "OVERLAY")
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
@@ -1665,11 +1673,16 @@ function O:OnLogin()
     if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
         local panel = CreateFrame("Frame")
         local th = ns.GetTheme()
+        local panelIcon = panel:CreateTexture(nil, "ARTWORK")
+        panelIcon:SetTexture(COMBEE_ICON_128)
+        panelIcon:SetSize(28, 28)
+        panelIcon:SetPoint("TOPLEFT", 16, -12)
+
         local header = MakeText(panel, 16, th.text, "LEFT", true)
-        header:SetPoint("TOPLEFT", 16, -16)
+        header:SetPoint("LEFT", panelIcon, "RIGHT", 8, 0)
 
         local desc = MakeText(panel, 12, th.dim, "LEFT", false)
-        desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -8)
+        desc:SetPoint("TOPLEFT", panelIcon, "BOTTOMLEFT", 0, -8)
         desc:SetText("Scrolling combat numbers, proc alerts, live damage meter, post-combat summaries & timeline viewer.")
 
         RegisterThemed(function(cur)

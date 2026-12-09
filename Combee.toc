@@ -3,6 +3,9 @@
 ## Notes: Scrolling combat damage & proc feed, live damage meter, post-combat summaries, and timeline viewer for WoW Forever.
 ## Author: Custom
 ## Version: 0.1.0
+## Category: Combat
+## X-Category: Combat
+## IconTexture: Interface\AddOns\Combee\Media\CombeeIcon64
 ## SavedVariables: CombeeDB
 
 Core.lua
