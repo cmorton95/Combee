@@ -59,8 +59,6 @@ local inCombat = false
 local inInstance = false
 local lastKnownInstanceType = "none"
 local checkedZoneThisSession = false
-local groupTrackingActive = false
-local pendingPostCombatRosterSync = false
 local idleAutoMinimized = false
 local pendingLFGInstanceEntry = false
 local reloggedWithSavedEpoch = false
@@ -77,7 +75,6 @@ local pendingNativeReset = false
 local sawDamageInCurrentCombat = false
 local lastSessionUpdateTime = 0
 local lastFinalizedSessionID = nil
-local needsGroupPostCombatReconcile = false
 
 -- Current-session memory caches (never persisted directly to SavedVariables)
 local latestCurrentSegment = nil
@@ -199,682 +196,7 @@ local function GetNativeDuration(session, sessionType)
     return nil
 end
 
---------------------------------------------------------------------------------
--- Passive Group Member Tracker (party1..4 / raid1..40, strictly non-secret)
---------------------------------------------------------------------------------
-local groupFrame
 local evFrame
-local groupUnits = {}         -- [unitToken] = state
-local guidToUnit = {}         -- [guid] = unitToken
-local shortNameToUnit = {}    -- [shortName] = unitToken
-local petUnitToOwnerUnit = {} -- [petUnitToken] = ownerUnitToken
-
-local function ScanGroupUnitHelpfulAuras(unit, state, catchPostCombatProcs, stopT, skipPreCombatBaseline)
-    local foundNames = {}
-    local standingNames = {}
-    local foundBuffs = {}
-    local sawSecret = false
-    if not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then
-        return foundBuffs, false
-    end
-
-    for i = 1, 40 do
-        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
-        if not ok then break end
-        if ns.IsSecret(aura) then
-            sawSecret = true
-            break
-        end
-        if not aura then break end
-        if ns.IsSecret(aura.name) then
-            sawSecret = true
-        else
-            local bName = ns.SafeString(aura.name)
-            if bName then
-                foundNames[bName] = true
-                local sid = ns.SafeNumber(aura.spellId)
-                local icon = ns.SafeNumber(aura.icon)
-                local instID = ns.SafeNumber(aura.auraInstanceID)
-                local dur = ns.SafeNumber(aura.duration)
-                local exp = ns.SafeNumber(aura.expirationTime)
-                if dur == nil or dur == 0 or dur > 45 then
-                    standingNames[bName] = true
-                end
-
-                if catchPostCombatProcs and ns.KNOWN_PROC_AURAS and ns.KNOWN_PROC_AURAS[bName] and not state.procs[bName] then
-                    local rawTrig = (exp and dur and dur > 0 and exp > 0) and (exp - dur) or nil
-                    local startFloor = (combatStartTime > 0) and combatStartTime or (stopT or GetTime())
-                    local endCeil = stopT or GetTime()
-                    local validPostProc = (rawTrig ~= nil and rawTrig >= (startFloor - 0.25) and rawTrig <= (endCeil + 0.25))
-                        or (rawTrig == nil and not (state.preCombatBuffNames and state.preCombatBuffNames[bName]))
-                    if validPostProc then
-                        local clampedTrig = rawTrig and math.max(startFloor, math.min(endCeil, rawTrig)) or endCeil
-                        state.procs[bName] = { name = bName, icon = icon, count = 1 }
-                        state.procTimeline[#state.procTimeline + 1] = { time = clampedTrig, name = bName, icon = icon }
-                    end
-                end
-
-                local effects, tipSecret = nil, false
-                if ns.BuffImpact and ns.BuffImpact.GetBuffEffectsForUnit then
-                    effects, tipSecret = ns.BuffImpact:GetBuffEffectsForUnit(sid, bName, unit, i)
-                end
-                if effects then
-                    foundBuffs[bName] = {
-                        name = bName,
-                        icon = icon,
-                        instanceID = instID,
-                        auraDuration = dur,
-                        auraExpiration = exp,
-                        effects = effects,
-                    }
-                elseif tipSecret then
-                    sawSecret = true
-                end
-            end
-        end
-    end
-
-    if not sawSecret then
-        if skipPreCombatBaseline then
-            for k in pairs(standingNames) do
-                state.preCombatBuffNames[k] = true
-            end
-        else
-            state.hasPreCombatScan = true
-            wipe(state.preCombatBuffNames)
-            for k in pairs(foundNames) do
-                state.preCombatBuffNames[k] = true
-            end
-            wipe(state.preCombatBuffs)
-            for k, v in pairs(foundBuffs) do
-                state.preCombatBuffs[k] = v
-            end
-        end
-    end
-    return foundBuffs, sawSecret
-end
-
-local function SyncGroupEventRegistration()
-    if not groupFrame then return end
-    groupFrame:UnregisterAllEvents()
-    if ns.IsFeatureActive("damageMeter") and next(groupUnits) ~= nil then
-        SafeRegister(groupFrame, "UNIT_AURA")
-        if inCombat then
-            SafeRegister(groupFrame, "UNIT_SPELLCAST_START")
-            SafeRegister(groupFrame, "UNIT_SPELLCAST_STOP")
-            SafeRegister(groupFrame, "UNIT_SPELLCAST_INTERRUPTED")
-            SafeRegister(groupFrame, "UNIT_SPELLCAST_SUCCEEDED")
-            SafeRegister(groupFrame, "UNIT_SPELLCAST_CHANNEL_START")
-            SafeRegister(groupFrame, "UNIT_SPELLCAST_CHANNEL_STOP")
-        end
-    end
-end
-
-local function IsGroupTimelineTrackingAllowed(totalMembers, inRaid)
-    local mode = (ns.db and ns.db.meterTimelineThreshold) or "40_INSTANCED"
-    if mode == "SELF" then
-        return false
-    elseif mode == "5" then
-        return totalMembers <= 5
-    elseif mode == "10" then
-        return totalMembers <= 10
-    elseif mode == "20" then
-        return totalMembers <= 20
-    elseif mode == "40_INSTANCED" then
-        if inInstance then
-            return totalMembers <= 40
-        end
-        -- Outside instances: allow <=5-player questing parties, skip open-world raids / world bosses!
-        return (not inRaid) and (totalMembers <= 5)
-    end
-    return true -- "ALL" (No threshold)
-end
-
-local function ClearPendingGroupTimers(stateMap)
-    for _, st in pairs(stateMap) do
-        if st.pendingAuraTimer then
-            st.pendingAuraTimer:Cancel()
-            st.pendingAuraTimer = nil
-        end
-    end
-end
-
-local function RefreshGroupRoster()
-    local prevStatesByGUID = {}
-    local prevStatesByUnit = {}
-    for u, st in pairs(groupUnits) do
-        prevStatesByUnit[u] = st
-        if st.guid then
-            prevStatesByGUID[st.guid] = st
-        end
-    end
-
-    wipe(groupUnits)
-    wipe(guidToUnit)
-    wipe(shortNameToUnit)
-    wipe(petUnitToOwnerUnit)
-
-    local inRaid = IsInRaid and ns.SafeBool(select(2, pcall(IsInRaid))) or false
-    local inGroup = IsInGroup and ns.SafeBool(select(2, pcall(IsInGroup))) or false
-    local nowGrouped = inRaid or inGroup
-    if not nowGrouped then
-        groupTrackingActive = false
-        pendingPostCombatRosterSync = false
-        ClearPendingGroupTimers(prevStatesByUnit)
-        SyncGroupEventRegistration()
-        return
-    end
-
-    local count = 0
-    local totalMembers = 1
-    local prefix = "party"
-    if inRaid then
-        prefix = "raid"
-        local okN, n = pcall(GetNumGroupMembers or function() return 0 end)
-        count = okN and (ns.SafeNumber(n) or 0) or 0
-        totalMembers = math.max(1, count)
-    else
-        local okN, n = pcall(GetNumSubgroupMembers or function() return 4 end)
-        count = math.min(4, okN and (ns.SafeNumber(n) or 4) or 4)
-        totalMembers = 1 + math.max(0, count)
-    end
-
-    local wasTracking = groupTrackingActive
-    local rawAllowed = IsGroupTimelineTrackingAllowed(totalMembers, inRaid)
-    if inCombat and wasTracking and not rawAllowed then
-        -- Preserve mid-fight recorded cast/proc/buff history if group crosses threshold mid-pull;
-        -- re-sync threshold after post-combat finalization!
-        pendingPostCombatRosterSync = true
-        groupTrackingActive = true
-    else
-        pendingPostCombatRosterSync = false
-        groupTrackingActive = rawAllowed
-    end
-    if not groupTrackingActive then
-        ClearPendingGroupTimers(prevStatesByUnit)
-        SyncGroupEventRegistration()
-        return
-    end
-
-    local now = inCombat and GetTime() or nil
-    for i = 1, count do
-        local unit = prefix .. i
-        local okE, exists = pcall(UnitExists, unit)
-        if okE and ns.SafeBool(exists) then
-            local isMe = false
-            if UnitIsUnit then
-                local okU, same = pcall(UnitIsUnit, unit, "player")
-                isMe = okU and ns.SafeBool(same)
-            end
-            if not isMe then
-                local okG, rawGUID = pcall(UnitGUID, unit)
-                local guid = okG and ns.SafeString(rawGUID) or nil
-                local shortName = ns.ShortPlayerName(ns.SafeUnitName(unit))
-                local classFile = nil
-                if UnitClass then
-                    local okC, _, cf = pcall(UnitClass, unit)
-                    classFile = okC and ns.SafeString(cf) or nil
-                end
-                local level = nil
-                if UnitLevel then
-                    local okL, lvl = pcall(UnitLevel, unit)
-                    level = okL and ns.SafeNumber(lvl) or nil
-                end
-
-                -- If UnitGUID is secret during combat, preserve pre-combat state by unit token!
-                local reused = (guid and prevStatesByGUID[guid]) or (inCombat and prevStatesByUnit[unit]) or nil
-                local st = reused or {
-                    preCombatBuffNames = {},
-                    preCombatBuffs = {},
-                    castsByCanon = {},
-                    unidentifiedCasts = {},
-                    channels = {},
-                    petCasts = {},
-                    procs = {},
-                    procTimeline = {},
-                    buffs = {},
-                    buffByInstanceID = {},
-                }
-                st.unidentifiedCasts = st.unidentifiedCasts or {}
-                st.channels = st.channels or {}
-                st.petCasts = st.petCasts or {}
-                st.unit = unit
-                st.guid = guid or st.guid
-                st.name = shortName or st.name
-                st.classFile = classFile or st.classFile
-                st.level = level or st.level
-
-                local petUnit = inRaid and ("raidpet" .. i) or ("partypet" .. i)
-                petUnitToOwnerUnit[petUnit] = unit
-
-                if not inCombat then
-                    if UnitAttackSpeed then
-                        local okAS, mhS, ohS = pcall(UnitAttackSpeed, unit)
-                        if okAS then
-                            local mh = ns.SafeNumber(mhS)
-                            local oh = ns.SafeNumber(ohS)
-                            if mh and mh > 0 then st.mhSpeed = mh end
-                            st.ohSpeed = (oh and oh > 0) and oh or nil
-                        end
-                    end
-                    if UnitRangedDamage then
-                        local okRD, rSpd = pcall(UnitRangedDamage, unit)
-                        local rs = okRD and ns.SafeNumber(rSpd)
-                        if rs and rs > 0 then st.rangedSpeed = rs end
-                    end
-                    if UnitExists and UnitAttackSpeed then
-                        local okPE, hasPet = pcall(UnitExists, petUnit)
-                        if okPE and ns.SafeBool(hasPet) then
-                            local okPS, pSpd = pcall(UnitAttackSpeed, petUnit)
-                            local ps = okPS and ns.SafeNumber(pSpd)
-                            if ps and ps > 0 then st.petSpeed = ps end
-                        end
-                    end
-                end
-
-                groupUnits[unit] = st
-                if st.guid then guidToUnit[st.guid] = unit end
-                if st.name then shortNameToUnit[st.name] = unit end
-
-                if not reused then
-                    if not inCombat then
-                        ScanGroupUnitHelpfulAuras(unit, st)
-                    else
-                        local liveBuffs = ScanGroupUnitHelpfulAuras(unit, st, false, nil, true)
-                        for bName, b in pairs(liveBuffs) do
-                            if ns.BuffImpact and ns.BuffImpact.OpenOrExtendBuffRecord then
-                                local remDur = (b.auraExpiration and b.auraExpiration > now) and (b.auraExpiration - now) or b.auraDuration
-                                ns.BuffImpact:OpenOrExtendBuffRecord(st.buffs, bName, b.icon, b.effects, now, remDur, false, 0)
-                            end
-                            if b.instanceID then
-                                st.buffByInstanceID[b.instanceID] = bName
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    SyncGroupEventRegistration()
-end
-
-local function BeginGroupCombatTracking(now)
-    needsGroupPostCombatReconcile = false
-    RefreshGroupRoster()
-    SyncGroupEventRegistration()
-
-    for unit, st in pairs(groupUnits) do
-        wipe(st.castsByCanon)
-        wipe(st.unidentifiedCasts)
-        wipe(st.channels)
-        wipe(st.petCasts)
-        st.activeCastStart = nil
-        st.activeCastStoppedAt = nil
-        st.activeChannel = nil
-        st.lastHelpfulAuraAt = 0
-        wipe(st.procs)
-        wipe(st.procTimeline)
-        wipe(st.buffs)
-        wipe(st.buffByInstanceID)
-
-        local source = st.preCombatBuffs
-        if not st.hasPreCombatScan then
-            local liveBuffs = ScanGroupUnitHelpfulAuras(unit, st)
-            if next(liveBuffs) ~= nil then
-                source = liveBuffs
-            end
-        end
-        for bName, b in pairs(source) do
-            st.buffs[bName] = {
-                name = b.name,
-                icon = b.icon,
-                effects = b.effects,
-                standing = true,
-                intervals = { { start = now - 1.0, stop = nil } },
-                openIdx = 1,
-            }
-            if b.instanceID then
-                st.buffByInstanceID[b.instanceID] = bName
-            end
-        end
-    end
-end
-
-local function ResumeGroupCombatTracking(now)
-    needsGroupPostCombatReconcile = false
-    RefreshGroupRoster()
-    SyncGroupEventRegistration()
-
-    for unit, st in pairs(groupUnits) do
-        for _, rec in pairs(st.buffs) do
-            rec.hasOpenAtEnd = nil
-        end
-        local liveBuffs = ScanGroupUnitHelpfulAuras(unit, st, false, nil, true)
-        for bName, b in pairs(liveBuffs) do
-            if ns.BuffImpact and ns.BuffImpact.OpenOrExtendBuffRecord then
-                local remDur = (b.auraExpiration and b.auraExpiration > now) and (b.auraExpiration - now) or b.auraDuration
-                ns.BuffImpact:OpenOrExtendBuffRecord(st.buffs, bName, b.icon, b.effects, now, remDur, false, 0)
-            end
-            if b.instanceID then
-                st.buffByInstanceID[b.instanceID] = bName
-            end
-        end
-    end
-end
-
-local function RecordGroupProc(st, name, icon, now)
-    local lastT = st.lastProcAt and st.lastProcAt[name]
-    if lastT and (now - lastT) < 0.40 then return end
-    st.lastProcAt = st.lastProcAt or {}
-    st.lastProcAt[name] = now
-
-    local pc = st.procs[name]
-    if not pc then
-        st.procs[name] = { name = name, icon = icon, count = 1 }
-    else
-        pc.count = pc.count + 1
-        if not pc.icon and icon then pc.icon = icon end
-    end
-    if #st.procTimeline < 300 then
-        st.procTimeline[#st.procTimeline + 1] = { time = now, name = name, icon = icon }
-    end
-end
-
-local function ActivateGroupBuff(unit, st, sid, name, icon, now, instID, auraDur)
-    if not ns.BuffImpact or not ns.BuffImpact.GetBuffEffectsForUnit or not ns.BuffImpact.OpenOrExtendBuffRecord then
-        return
-    end
-    local effects = ns.BuffImpact:GetBuffEffectsForUnit(sid, name, unit, nil)
-    if not effects then return end
-
-    ns.BuffImpact:OpenOrExtendBuffRecord(st.buffs, name, icon, effects, now, auraDur, false, 0)
-    if instID then
-        st.buffByInstanceID[instID] = name
-    end
-end
-
-local function RecordDirectGroupCast(st, canon, now)
-    local list = st.castsByCanon[canon]
-    if not list then
-        list = {}
-        st.castsByCanon[canon] = list
-    end
-    local lastCast = list[#list]
-    if lastCast and (now - lastCast) < 0.12 then
-        return
-    end
-    if #list < 200 then
-        list[#list + 1] = now
-    end
-end
-
-local function HandleGroupCastEvent(event, unit, rawSpellID)
-    if not inCombat then return end
-    local now = GetTime()
-
-    local ownerUnit = petUnitToOwnerUnit[unit]
-    if ownerUnit then
-        local st = groupUnits[ownerUnit]
-        if not st or event ~= "UNIT_SPELLCAST_SUCCEEDED" then return end
-        local sid = ns.SafeNumber(rawSpellID)
-        if sid then
-            local name = ns.GetSpellInfoSafe(sid)
-            if name and not (ns.IsNonDamagingSpell and ns.IsNonDamagingSpell(name)) then
-                RecordDirectGroupCast(st, CanonicalSpellName("Pet: " .. name), now)
-            end
-        elseif #st.petCasts < 200 then
-            local prev = st.petCasts[#st.petCasts]
-            if not prev or (now - prev.time) >= 0.08 then
-                st.petCasts[#st.petCasts + 1] = { time = now, rawSpellID = rawSpellID }
-            end
-        end
-        return
-    end
-
-    local st = groupUnits[unit]
-    if not st then return end
-
-    if event == "UNIT_SPELLCAST_START" then
-        st.activeCastStart = now
-        st.activeCastStoppedAt = nil
-        return
-    elseif event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_INTERRUPTED" then
-        if st.activeCastStart then
-            st.activeCastStoppedAt = now
-        end
-        return
-    elseif event == "UNIT_SPELLCAST_CHANNEL_START" then
-        if st.activeChannel and not st.activeChannel.stop then
-            st.activeChannel.stop = now
-        end
-        -- Remove same-frame UNIT_SPELLCAST_SUCCEEDED fired by the channel initiation
-        local lastUnid = st.unidentifiedCasts[#st.unidentifiedCasts]
-        if lastUnid and (now - lastUnid.time) <= 0.12 then
-            st.unidentifiedCasts[#st.unidentifiedCasts] = nil
-        end
-        local canon = nil
-        local sid = ns.SafeNumber(rawSpellID)
-        if sid then
-            local name, icon = ns.GetSpellInfoSafe(sid)
-            if name then
-                if ns.KNOWN_BUFF_DEFAULTS and ns.KNOWN_BUFF_DEFAULTS[name] then
-                    ActivateGroupBuff(unit, st, sid, name, icon, now, nil, nil)
-                end
-                if ns.IsNonDamagingSpell and ns.IsNonDamagingSpell(name) then
-                    st.activeChannel = nil
-                    return
-                end
-                canon = CanonicalSpellName(name)
-            end
-        end
-        if #st.channels < 120 then
-            local ch = { start = now, stop = nil, rawSpellID = rawSpellID, canon = canon }
-            st.channels[#st.channels + 1] = ch
-            st.activeChannel = ch
-        end
-        return
-    elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
-        if st.activeChannel then
-            st.activeChannel.stop = now
-            st.activeChannel = nil
-        end
-        return
-    elseif event ~= "UNIT_SPELLCAST_SUCCEEDED" then
-        return
-    end
-
-    local castDur = 0
-    if st.activeCastStart then
-        if (not st.activeCastStoppedAt or (now - st.activeCastStoppedAt) <= 0.05) and (now - st.activeCastStart) <= 12.0 then
-            castDur = math.max(0, now - st.activeCastStart)
-        end
-        st.activeCastStart = nil
-        st.activeCastStoppedAt = nil
-    end
-
-    -- Skip duplicate SUCCEEDED when a channel started on the same frame
-    if st.activeChannel and (now - st.activeChannel.start) <= 0.12 then
-        return
-    end
-
-    local sid = ns.SafeNumber(rawSpellID)
-    if sid then
-        local name, icon = ns.GetSpellInfoSafe(sid)
-        if not name then return end
-        if ns.KNOWN_BUFF_DEFAULTS and ns.KNOWN_BUFF_DEFAULTS[name] then
-            ActivateGroupBuff(unit, st, sid, name, icon, now, nil, nil)
-        end
-        if ns.IsNonDamagingSpell and ns.IsNonDamagingSpell(name) then
-            return
-        end
-        RecordDirectGroupCast(st, CanonicalSpellName(name), now)
-        return
-    end
-
-    -- Forever 16001 hides group unit spellIDs as secret values during combat, while cast timestamps & cast durations remain non-secret!
-    local prev = st.unidentifiedCasts[#st.unidentifiedCasts]
-    if prev and castDur == 0 and prev.castDur == 0 and (now - prev.time) < 0.06 then
-        return
-    end
-    if #st.unidentifiedCasts < 300 then
-        st.unidentifiedCasts[#st.unidentifiedCasts + 1] = {
-            time = now,
-            castDur = castDur,
-            rawSpellID = rawSpellID,
-            likelySelfBuff = (castDur == 0 and (now - (st.lastHelpfulAuraAt or 0)) <= 0.08) or false,
-        }
-    end
-end
-
-local function ProcessGroupAura(unit, st, aura, isRefresh, now)
-    if ns.IsSecret(aura) or type(aura) ~= "table" then return end
-    if ns.SafeBool(aura.isHarmful) then return end
-
-    local name = ns.SafeString(aura.name)
-    if not name then return end
-    local sid = ns.SafeNumber(aura.spellId)
-    local icon = ns.SafeNumber(aura.icon)
-    local instID = ns.SafeNumber(aura.auraInstanceID)
-    local dur = ns.SafeNumber(aura.duration)
-
-    ActivateGroupBuff(unit, st, sid, name, icon, now, instID, dur)
-
-    local isKnownProc = ns.KNOWN_PROC_AURAS and ns.KNOWN_PROC_AURAS[name] == true
-    if isRefresh and not isKnownProc then return end
-    if isKnownProc or (not st.preCombatBuffNames[name] and dur and dur > 0 and dur <= 30) then
-        if not (ns.KNOWN_BUFF_DEFAULTS and ns.KNOWN_BUFF_DEFAULTS[name] and not isKnownProc) then
-            RecordGroupProc(st, name, icon, now)
-        end
-    end
-end
-
-local function RequestOutOfCombatGroupScan(unit, st)
-    if st.pendingAuraTimer then return end
-    if C_Timer and C_Timer.NewTimer then
-        st.pendingAuraTimer = C_Timer.NewTimer(0.35, function()
-            st.pendingAuraTimer = nil
-            if not inCombat and groupUnits[unit] == st then
-                ScanGroupUnitHelpfulAuras(unit, st)
-            end
-        end)
-    else
-        ScanGroupUnitHelpfulAuras(unit, st)
-    end
-end
-
-local function HandleGroupUnitAura(unit, updateInfo)
-    local st = groupUnits[unit]
-    if not st then return end
-    if not inCombat then
-        if not ns.IsSecret(updateInfo) and type(updateInfo) == "table" and not ns.SafeBool(updateInfo.isFullUpdate) then
-            local hasAdd = not ns.IsSecret(updateInfo.addedAuras) and type(updateInfo.addedAuras) == "table" and #updateInfo.addedAuras > 0
-            local hasRem = not ns.IsSecret(updateInfo.removedAuraInstanceIDs) and type(updateInfo.removedAuraInstanceIDs) == "table" and #updateInfo.removedAuraInstanceIDs > 0
-            if not hasAdd and not hasRem then return end
-        end
-        RequestOutOfCombatGroupScan(unit, st)
-        return
-    end
-    if ns.IsSecret(updateInfo) or type(updateInfo) ~= "table" then return end
-
-    local now = GetTime()
-    local removed = updateInfo.removedAuraInstanceIDs
-    if not ns.IsSecret(removed) and type(removed) == "table" then
-        for _, rawID in ipairs(removed) do
-            local id = ns.SafeNumber(rawID)
-            local bName = id and st.buffByInstanceID[id]
-            if bName then
-                st.buffByInstanceID[id] = nil
-                if ns.BuffImpact and ns.BuffImpact.CloseBuffInterval then
-                    ns.BuffImpact:CloseBuffInterval(st.buffs[bName], now)
-                end
-            end
-        end
-    end
-
-    local added = updateInfo.addedAuras
-    if not ns.IsSecret(added) and type(added) == "table" then
-        if #added > 0 then
-            st.lastHelpfulAuraAt = now
-            local lastUnid = st.unidentifiedCasts and st.unidentifiedCasts[#st.unidentifiedCasts]
-            if lastUnid and lastUnid.castDur == 0 and math.abs(now - lastUnid.time) <= 0.08 then
-                lastUnid.likelySelfBuff = true
-            end
-        end
-        for _, aura in ipairs(added) do
-            ProcessGroupAura(unit, st, aura, false, now)
-        end
-    end
-
-    local updated = updateInfo.updatedAuraInstanceIDs
-    if not ns.IsSecret(updated) and type(updated) == "table" and C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID then
-        for _, rawID in ipairs(updated) do
-            local id = ns.SafeNumber(rawID)
-            if id then
-                local ok, aura = pcall(C_UnitAuras.GetAuraDataByAuraInstanceID, unit, id)
-                if ok then
-                    ProcessGroupAura(unit, st, aura, true, now)
-                end
-            end
-        end
-    end
-end
-
-function DamageMeter:ReconcileGroupPostCombatAuras(endNow)
-    local stopT = endNow or combatEndTime or GetTime()
-    local anySecret = false
-
-    for unit, st in pairs(groupUnits) do
-        local postBuffs, sawSecret = ScanGroupUnitHelpfulAuras(unit, st, true, stopT)
-        if sawSecret then
-            anySecret = true
-        end
-
-        for name, b in pairs(postBuffs) do
-            local rec = st.buffs[name]
-            if rec then
-                rec.effects = b.effects
-                local lastIv = rec.intervals[#rec.intervals]
-                if lastIv and (rec.hasOpenAtEnd or rec.openIdx ~= nil or (lastIv.stop and lastIv.stop > stopT - 0.5)) then
-                    lastIv.stop = stopT
-                end
-            else
-                local startT = (b.auraExpiration and b.auraDuration and b.auraDuration > 0 and b.auraExpiration > 0)
-                    and math.max(combatStartTime - 1.0, b.auraExpiration - b.auraDuration)
-                    or (combatStartTime - 1.0)
-                if startT < stopT then
-                    st.buffs[name] = {
-                        name = name,
-                        icon = b.icon,
-                        effects = b.effects,
-                        standing = (b.auraDuration == nil or b.auraDuration == 0 or b.auraDuration > 120),
-                        intervals = { { start = startT, stop = stopT } },
-                        openIdx = nil,
-                    }
-                end
-            end
-        end
-
-        for _, rec in pairs(st.buffs) do
-            if rec.openIdx ~= nil then
-                rec.hasOpenAtEnd = true
-            end
-            for _, iv in ipairs(rec.intervals) do
-                if iv.stop == nil or iv.stop > stopT then
-                    iv.stop = stopT
-                end
-            end
-            rec.openIdx = nil
-        end
-    end
-
-    needsGroupPostCombatReconcile = anySecret
-    return not anySecret
-end
-
-function DamageMeter:NeedsGroupPostCombatReconcile()
-    return needsGroupPostCombatReconcile == true
-end
 
 --------------------------------------------------------------------------------
 -- Actor / Timeline / Serialization Builders (100% non-secret)
@@ -951,668 +273,24 @@ local function SanitizeTimelineForSave(tl)
     }
 end
 
--- Proportional Bresenham interleaver: distributes ordered timestamps across weighted buckets chronologically
-local function DistributeTimestampsByWeight(timestamps, buckets)
-    local nEvents = #timestamps
-    local nBuckets = #buckets
-    if nEvents == 0 or nBuckets == 0 then return end
-    if nBuckets == 1 then
-        local out = buckets[1].assigned
-        for i = 1, nEvents do
-            out[#out + 1] = timestamps[i]
-        end
-        return
-    end
-
-    local quotas = {}
-    local totalWeight = 0
-    for j = 1, nBuckets do
-        totalWeight = totalWeight + math.max(0.01, buckets[j].weight or 1)
-    end
-
-    local allocated = 0
-    local remainders = {}
-    for j = 1, nBuckets do
-        local exact = nEvents * (math.max(0.01, buckets[j].weight or 1) / totalWeight)
-        local base = (nEvents >= nBuckets) and math.max(1, math.floor(exact)) or math.floor(exact)
-        if buckets[j].maxQuota and base > buckets[j].maxQuota then
-            base = buckets[j].maxQuota
-        end
-        quotas[j] = base
-        allocated = allocated + base
-        remainders[j] = { idx = j, rem = exact - math.floor(exact) }
-    end
-
-    while allocated > nEvents do
-        local trimIdx, bestQ = nil, 1
-        for j = nBuckets, 1, -1 do
-            if quotas[j] > bestQ then
-                bestQ = quotas[j]
-                trimIdx = j
-            end
-        end
-        if not trimIdx then break end
-        quotas[trimIdx] = quotas[trimIdx] - 1
-        allocated = allocated - 1
-    end
-
-    table.sort(remainders, function(a, b) return a.rem > b.rem end)
-    local rCursor = 1
-    while allocated < nEvents do
-        local placed = false
-        for k = 1, nBuckets do
-            local slot = remainders[((rCursor + k - 2) % nBuckets) + 1].idx
-            if not buckets[slot].maxQuota or quotas[slot] < buckets[slot].maxQuota then
-                quotas[slot] = quotas[slot] + 1
-                allocated = allocated + 1
-                rCursor = ((rCursor + k - 1) % nBuckets) + 1
-                placed = true
-                break
-            end
-        end
-        if not placed then
-            quotas[1] = quotas[1] + 1
-            allocated = allocated + 1
-        end
-    end
-
-    local accum = {}
-    local counts = {}
-    for j = 1, nBuckets do
-        accum[j] = 0
-        counts[j] = 0
-    end
-
-    for i = 1, nEvents do
-        local bestJ, bestScore = nil, -1
-        for j = 1, nBuckets do
-            if counts[j] < quotas[j] then
-                accum[j] = accum[j] + quotas[j]
-                if accum[j] > bestScore then
-                    bestScore = accum[j]
-                    bestJ = j
-                end
-            end
-        end
-        if not bestJ then bestJ = 1 end
-        accum[bestJ] = accum[bestJ] - nEvents
-        counts[bestJ] = counts[bestJ] + 1
-        local out = buckets[bestJ].assigned
-        out[#out + 1] = timestamps[i]
-    end
-end
-
-local function BuildHitsFromCastTimes(castTimes, totalDmg, t0, t1, dur, isDot, dotPeriod, dotDuration, hasDirectHit)
-    local hits = {}
-    if not castTimes or #castTimes == 0 then return hits end
-    table.sort(castTimes)
-
-    if not isDot then
-        local perHit = math.floor(((totalDmg or 0) / #castTimes) + 0.5)
-        for i = 1, #castTimes do
-            hits[#hits + 1] = {
-                t = Clamp((castTimes[i] or t0) - t0, 0, dur),
-                damage = perHit,
-                isCrit = false,
-            }
-        end
-        return hits
-    end
-
-    local period = math.max(0.5, dotPeriod or 3.0)
-    local maxDur = math.max(period, dotDuration or 15.0)
-    local rawPoints = {}
-    for i = 1, #castTimes do
-        local ct = castTimes[i] or t0
-        local nextCast = castTimes[i + 1]
-        local winEnd = math.min(t1, ct + maxDur)
-        if nextCast and nextCast < winEnd then
-            winEnd = nextCast
-        end
-        if hasDirectHit then
-            rawPoints[#rawPoints + 1] = { t = Clamp(ct - t0, 0, dur), isEstimated = nil }
-        end
-        local tickT = ct + period
-        local addedTick = false
-        while tickT <= (winEnd + 0.15) and #rawPoints < 180 do
-            rawPoints[#rawPoints + 1] = { t = Clamp(tickT - t0, 0, dur), isEstimated = true }
-            addedTick = true
-            tickT = tickT + period
-        end
-        if not hasDirectHit and not addedTick and #rawPoints < 180 then
-            rawPoints[#rawPoints + 1] = {
-                t = Clamp((math.min(t1, ct + math.min(period, math.max(0.35, t1 - ct)))) - t0, 0, dur),
-                isEstimated = true,
-            }
-        end
-    end
-
-    if #rawPoints == 0 then return hits end
-    local perTick = math.floor(((totalDmg or 0) / #rawPoints) + 0.5)
-    for i = 1, #rawPoints do
-        hits[#hits + 1] = {
-            t = rawPoints[i].t,
-            damage = perTick,
-            isCrit = false,
-            isEstimated = rawPoints[i].isEstimated,
-        }
-    end
-    table.sort(hits, function(a, b) return a.t < b.t end)
-    return hits
-end
-
-local function BuildHitsFromChannels(intervals, totalDmg, t0, t1, dur, periodSec)
-    local hits = {}
-    if not intervals or #intervals == 0 then return hits end
-    local period = math.max(0.5, periodSec or 1.0)
-    local pts = {}
-    for i = 1, #intervals do
-        local iv = intervals[i]
-        local s = math.max(t0, iv.start or t0)
-        local e = math.min(t1, iv.stop or t1)
-        if e < s then e = s end
-        local tickT = s + period
-        local emitted = false
-        while tickT <= (e + 0.20) and #pts < 180 do
-            pts[#pts + 1] = Clamp(tickT - t0, 0, dur)
-            emitted = true
-            tickT = tickT + period
-        end
-        if not emitted and #pts < 180 then
-            pts[#pts + 1] = Clamp(math.min(e, s + 0.45) - t0, 0, dur)
-        end
-    end
-    if #pts == 0 then return hits end
-    table.sort(pts)
-    local perTick = math.floor(((totalDmg or 0) / #pts) + 0.5)
-    for i = 1, #pts do
-        hits[#hits + 1] = {
-            t = pts[i],
-            damage = perTick,
-            isCrit = false,
-        }
-    end
-    return hits
-end
-
-local function BuildEstimatedCadenceHits(totalDmg, activeStart, activeEnd, dur, stepSec, maxCount, phaseShift)
-    local hits = {}
-    if (totalDmg or 0) <= 0 then return hits end
-    local step = math.max(0.6, stepSec or 2.5)
-    local span = math.max(0.2, activeEnd - activeStart)
-    local rawCount = math.max(1, math.floor((span / step) + 0.85))
-    local count = Clamp(maxCount and math.min(rawCount, maxCount) or rawCount, 1, 120)
-
-    if count == 1 then
-        local mid = Clamp(activeStart + span * Clamp(0.35 + (phaseShift or 0), 0.15, 0.85), 0.1, dur)
-        hits[1] = { t = mid, damage = math.floor(totalDmg + 0.5), isCrit = false, isEstimated = true }
-        return hits
-    end
-
-    local effStep = (count > 1) and math.min(step, span / math.max(1, count - 0.35)) or step
-    local startT = Clamp(activeStart + math.min(effStep * 0.65, (phaseShift or 0) * effStep), 0.05, math.max(0.05, activeEnd - 0.05))
-    local perHit = math.floor((totalDmg / count) + 0.5)
-    for k = 0, count - 1 do
-        local pt = startT + k * effStep
-        if pt > (activeEnd + 0.05) then break end
-        hits[#hits + 1] = {
-            t = Clamp(pt, 0, dur),
-            damage = perHit,
-            isCrit = false,
-            isEstimated = true,
-        }
-    end
-    if #hits == 0 then
-        hits[1] = { t = Clamp(activeStart, 0, dur), damage = math.floor(totalDmg + 0.5), isCrit = false, isEstimated = true }
-    end
-    return hits
-end
-
-local function BuildGroupActorTimeline(actorName, duration, actorTotal, spells, groupState, procList, buffList, t0, t1, allowCadenceEstimate)
-    local dur = math.max(1.0, duration or 1.0)
-    t0 = t0 or 0
-    t1 = (t1 and t1 > t0) and t1 or (t0 + dur)
-    local canEstimate = (groupState ~= nil) or (allowCadenceEstimate == true)
-
-    -- 1. Gather direct casts, channels, pet casts & unidentified cast profiles (upgrading any rawSpellIDs that unlocked post-combat)
-    local directCastsByCanon = {}
-    local pendingCastTime = {}
-    local pendingInstants = {}
-    local pendingPetTimes = {}
-    local channelsByCanon = {}
-    local pendingChannels = {}
-    local minObsRel, maxObsRel = math.huge, -1
-
-    local function noteObserved(absT)
-        if not absT then return end
-        local rel = Clamp(absT - t0, 0, dur)
-        if rel < minObsRel then minObsRel = rel end
-        if rel > maxObsRel then maxObsRel = rel end
-    end
-
-    local function pushDirect(canon, absT)
-        local list = directCastsByCanon[canon]
-        if not list then
-            list = {}
-            directCastsByCanon[canon] = list
-        end
-        list[#list + 1] = absT
-        noteObserved(absT)
-    end
-
-    if groupState then
-        for canon, list in pairs(groupState.castsByCanon or {}) do
-            for i = 1, #list do
-                pushDirect(canon, list[i])
-            end
-        end
-        for _, ev in ipairs(groupState.unidentifiedCasts or {}) do
-            noteObserved(ev.time)
-            local resolved = false
-            local sid = ns.SafeNumber(ev.rawSpellID)
-            if sid then
-                local sName = ns.GetSpellInfoSafe(sid)
-                if sName then
-                    if not (ns.IsNonDamagingSpell and ns.IsNonDamagingSpell(sName)) then
-                        pushDirect(CanonicalSpellName(sName), ev.time)
-                    end
-                    resolved = true
-                end
-            end
-            if not resolved then
-                if (ev.castDur or 0) >= 0.30 then
-                    pendingCastTime[#pendingCastTime + 1] = ev
-                else
-                    pendingInstants[#pendingInstants + 1] = ev
-                end
-            end
-        end
-        for _, pev in ipairs(groupState.petCasts or {}) do
-            noteObserved(pev.time)
-            local sid = ns.SafeNumber(pev.rawSpellID)
-            local sName = sid and ns.GetSpellInfoSafe(sid) or nil
-            if sName then
-                if not (ns.IsNonDamagingSpell and ns.IsNonDamagingSpell(sName)) then
-                    pushDirect(CanonicalSpellName("Pet: " .. sName), pev.time)
-                end
-            else
-                pendingPetTimes[#pendingPetTimes + 1] = pev.time
-            end
-        end
-        for _, ch in ipairs(groupState.channels or {}) do
-            noteObserved(ch.start)
-            if ch.stop then noteObserved(ch.stop) end
-            local canon = ch.canon
-            if not canon then
-                local sid = ns.SafeNumber(ch.rawSpellID)
-                local sName = sid and ns.GetSpellInfoSafe(sid) or nil
-                if sName and not (ns.IsNonDamagingSpell and ns.IsNonDamagingSpell(sName)) then
-                    canon = CanonicalSpellName(sName)
-                end
-            end
-            local iv = { start = ch.start or t0, stop = ch.stop or t1 }
-            if canon then
-                channelsByCanon[canon] = channelsByCanon[canon] or {}
-                channelsByCanon[canon][#channelsByCanon[canon] + 1] = iv
-            else
-                pendingChannels[#pendingChannels + 1] = iv
-            end
-        end
-        for _, pe in ipairs(groupState.procTimeline or {}) do
-            noteObserved(pe.time)
-        end
-    end
-
-    -- 2. Classify each unique canonical damaging spell from post-combat C_DamageMeter
-    local canonTotals = {}
-    for _, sp in ipairs(spells or {}) do
-        local c = CanonicalSpellName(sp.name)
-        canonTotals[c] = (canonTotals[c] or 0) + (sp.total or 0)
-    end
-
-    local hitsByCanon = {}
-    local seenCanon = {}
-    local unmatchedChannels = {}
-    local unmatchedPets = {}
-    local unmatchedCastTime = {}
-    local unmatchedInstants = {}
-    local cadenceFallbacks = {}
-
-    for idx, sp in ipairs(spells or {}) do
-        local canon = CanonicalSpellName(sp.name)
-        local cTotal = canonTotals[canon] or sp.total or 0
-        if not seenCanon[canon] and cTotal > 0 then
-            seenCanon[canon] = true
-            local meta = ns.GetSpellTimelineMeta and ns.GetSpellTimelineMeta(sp.name) or nil
-            local isChannel = (meta and meta.isChannel) == true
-            local isDot = (meta and meta.isDot) == true or (sp.isDot == true and not isChannel)
-            local dotPeriod = (meta and meta.period) or 3.0
-            local dotDuration = (meta and meta.duration) or 15.0
-            local hasDirectHit = (meta and meta.hasDirectHit) == true
-            local isPassive = (meta and meta.isPassive) == true
-            local isMeleeAuto = (canon == "Melee" or canon == "Main Hand" or canon == "Off Hand")
-            local isRangedAuto = (ns.RANGED_AUTO and ns.RANGED_AUTO[canon] == true) or canon == "Auto Shot" or canon == "Shoot"
-            local isPetAuto = (canon == "Pet" or canon == "Pet: Attack")
-            local isPetAbility = (not isPetAuto) and ((sp.isPet == true) or (canon:find("^Pet: ") ~= nil))
-            local _, _, _, castTimeMS = ns.GetSpellInfoSafe(sp.name)
-            local baseCastSec = (castTimeMS and castTimeMS > 0) and (castTimeMS / 1000.0) or 0
-
-            local info = {
-                canon = canon,
-                name = sp.name,
-                total = cTotal,
-                order = idx,
-                isChannel = isChannel,
-                isDot = isDot,
-                dotPeriod = dotPeriod,
-                dotDuration = dotDuration,
-                hasDirectHit = hasDirectHit,
-                isPassive = isPassive,
-                isMeleeAuto = isMeleeAuto,
-                isRangedAuto = isRangedAuto,
-                isPetAuto = isPetAuto,
-                isPetAbility = isPetAbility,
-                baseCastSec = baseCastSec,
-                channelPeriod = (meta and meta.period) or 1.0,
-                assigned = {},
-            }
-
-            if channelsByCanon[canon] and #channelsByCanon[canon] > 0 then
-                hitsByCanon[canon] = BuildHitsFromChannels(channelsByCanon[canon], cTotal, t0, t1, dur, info.channelPeriod)
-            elseif directCastsByCanon[canon] and #directCastsByCanon[canon] > 0 then
-                hitsByCanon[canon] = BuildHitsFromCastTimes(
-                    directCastsByCanon[canon], cTotal, t0, t1, dur, isDot, dotPeriod, dotDuration, hasDirectHit
-                )
-            elseif isMeleeAuto or isRangedAuto or isPetAuto or isPassive then
-                cadenceFallbacks[#cadenceFallbacks + 1] = info
-            elseif isChannel then
-                unmatchedChannels[#unmatchedChannels + 1] = info
-            elseif isPetAbility then
-                info.weight = cTotal
-                unmatchedPets[#unmatchedPets + 1] = info
-            elseif baseCastSec >= 0.50 then
-                info.maxQuota = isDot and math.max(1, math.ceil(dur / math.max(4.0, dotDuration * 0.75))) or nil
-                info.weight = isDot and (cTotal * 0.45) or cTotal
-                unmatchedCastTime[#unmatchedCastTime + 1] = info
-            else
-                info.maxQuota = isDot and math.max(1, math.ceil(dur / math.max(4.0, dotDuration * 0.75))) or nil
-                info.weight = isDot and (cTotal * 0.40) or cTotal
-                unmatchedInstants[#unmatchedInstants + 1] = info
-            end
-        end
-    end
-
-    -- 3a. Match unidentified channel windows
-    if #unmatchedChannels > 0 and #pendingChannels > 0 then
-        for i = 1, #unmatchedChannels do
-            unmatchedChannels[i].weight = unmatchedChannels[i].total
-        end
-        DistributeTimestampsByWeight(pendingChannels, unmatchedChannels)
-        for _, info in ipairs(unmatchedChannels) do
-            if #info.assigned > 0 then
-                hitsByCanon[info.canon] = BuildHitsFromChannels(info.assigned, info.total, t0, t1, dur, info.channelPeriod)
-            else
-                cadenceFallbacks[#cadenceFallbacks + 1] = info
-            end
-        end
-    else
-        for i = 1, #unmatchedChannels do
-            cadenceFallbacks[#cadenceFallbacks + 1] = unmatchedChannels[i]
-        end
-    end
-
-    -- 3b. Match unidentified pet ability casts
-    if #unmatchedPets > 0 and #pendingPetTimes > 0 then
-        DistributeTimestampsByWeight(pendingPetTimes, unmatchedPets)
-        for _, info in ipairs(unmatchedPets) do
-            if #info.assigned > 0 then
-                hitsByCanon[info.canon] = BuildHitsFromCastTimes(info.assigned, info.total, t0, t1, dur, false)
-            else
-                cadenceFallbacks[#cadenceFallbacks + 1] = info
-            end
-        end
-    else
-        for i = 1, #unmatchedPets do
-            cadenceFallbacks[#cadenceFallbacks + 1] = unmatchedPets[i]
-        end
-    end
-
-    -- 3c. Match cast-time spells by observed cast duration + proportional quota
-    if #unmatchedCastTime > 0 and #pendingCastTime > 0 then
-        if #unmatchedCastTime == 1 then
-            local only = unmatchedCastTime[1]
-            for i = 1, #pendingCastTime do
-                only.assigned[#only.assigned + 1] = pendingCastTime[i].time
-            end
-        else
-            local minBase, maxBase = math.huge, 0
-            local weightedBase, wSum = 0, 0
-            for _, info in ipairs(unmatchedCastTime) do
-                if info.baseCastSec < minBase then minBase = info.baseCastSec end
-                if info.baseCastSec > maxBase then maxBase = info.baseCastSec end
-                weightedBase = weightedBase + info.baseCastSec * info.weight
-                wSum = wSum + info.weight
-            end
-
-            if (maxBase - minBase) >= 0.30 and wSum > 0 then
-                -- Distinct base cast times (e.g. 1.5s Immolate / Lava Burst vs 2.5s Shadow Bolt / 2.0s Lightning Bolt)
-                local avgObs = 0
-                for i = 1, #pendingCastTime do
-                    avgObs = avgObs + (pendingCastTime[i].castDur or 1.5)
-                end
-                avgObs = avgObs / #pendingCastTime
-                local hasteMult = Clamp(avgObs / math.max(0.5, weightedBase / wSum), 0.55, 1.15)
-
-                -- Compute quotas via dummy index distribution, then claim closest-duration casts for minority spells first
-                local idxPool = {}
-                for i = 1, #pendingCastTime do idxPool[i] = i end
-                DistributeTimestampsByWeight(idxPool, unmatchedCastTime)
-                local targetCount = {}
-                for j, info in ipairs(unmatchedCastTime) do
-                    targetCount[j] = #info.assigned
-                    wipe(info.assigned)
-                end
-
-                local order = {}
-                for j = 1, #unmatchedCastTime do order[j] = j end
-                table.sort(order, function(a, b) return targetCount[a] < targetCount[b] end)
-
-                local claimed = {}
-                for _, j in ipairs(order) do
-                    local info = unmatchedCastTime[j]
-                    local expectedDur = info.baseCastSec * hasteMult
-                    local candidates = {}
-                    for i = 1, #pendingCastTime do
-                        if not claimed[i] then
-                            candidates[#candidates + 1] = {
-                                idx = i,
-                                diff = math.abs((pendingCastTime[i].castDur or expectedDur) - expectedDur),
-                            }
-                        end
-                    end
-                    table.sort(candidates, function(a, b)
-                        if math.abs(a.diff - b.diff) > 0.04 then return a.diff < b.diff end
-                        return a.idx < b.idx
-                    end)
-                    local take = math.min(targetCount[j], #candidates)
-                    for k = 1, take do
-                        local cIdx = candidates[k].idx
-                        claimed[cIdx] = true
-                        info.assigned[#info.assigned + 1] = pendingCastTime[cIdx].time
-                    end
-                end
-            else
-                local times = {}
-                for i = 1, #pendingCastTime do times[i] = pendingCastTime[i].time end
-                DistributeTimestampsByWeight(times, unmatchedCastTime)
-            end
-        end
-
-        for _, info in ipairs(unmatchedCastTime) do
-            if #info.assigned > 0 then
-                hitsByCanon[info.canon] = BuildHitsFromCastTimes(
-                    info.assigned, info.total, t0, t1, dur, info.isDot, info.dotPeriod, info.dotDuration, info.hasDirectHit
-                )
-            else
-                -- Procced instant cast of a cast-time spell (e.g. Hot Streak Pyroblast / Nightfall Shadow Bolt / Maelstrom LB)
-                unmatchedInstants[#unmatchedInstants + 1] = info
-            end
-        end
-    else
-        for i = 1, #unmatchedCastTime do
-            -- If 0 hard-casts occurred, check instant casts before cadence fallback
-            if #pendingInstants > 0 then
-                unmatchedInstants[#unmatchedInstants + 1] = unmatchedCastTime[i]
-            else
-                cadenceFallbacks[#cadenceFallbacks + 1] = unmatchedCastTime[i]
-            end
-        end
-    end
-
-    -- 3d. Match instant castable spells (filtering self-buff button presses when surplus instants exist)
-    if #unmatchedInstants > 0 and #pendingInstants > 0 then
-        local nonBuffTimes = {}
-        local allTimes = {}
-        for i = 1, #pendingInstants do
-            local ev = pendingInstants[i]
-            allTimes[#allTimes + 1] = ev.time
-            if not ev.likelySelfBuff then
-                nonBuffTimes[#nonBuffTimes + 1] = ev.time
-            end
-        end
-        local chosenPool = (#nonBuffTimes >= #unmatchedInstants) and nonBuffTimes or allTimes
-        DistributeTimestampsByWeight(chosenPool, unmatchedInstants)
-        for _, info in ipairs(unmatchedInstants) do
-            if #info.assigned > 0 then
-                hitsByCanon[info.canon] = BuildHitsFromCastTimes(
-                    info.assigned, info.total, t0, t1, dur, info.isDot, info.dotPeriod, info.dotDuration, info.hasDirectHit
-                )
-            else
-                cadenceFallbacks[#cadenceFallbacks + 1] = info
-            end
-        end
-    else
-        for i = 1, #unmatchedInstants do
-            cadenceFallbacks[#cadenceFallbacks + 1] = unmatchedInstants[i]
-        end
-    end
-
-    -- 4. Cadence estimation for auto-attacks, passive procs/DoTs, and any unmatched spells (when group member is tracked)
-    if canEstimate and #cadenceFallbacks > 0 then
-        local activeStart, activeEnd
-        if maxObsRel >= 0 and minObsRel < math.huge then
-            activeStart = Clamp(math.min(minObsRel, 1.2), 0.15, math.max(0.15, dur - 0.4))
-            activeEnd = Clamp(math.max(maxObsRel + 0.5, dur - 0.25), math.min(dur, activeStart + 0.35), dur)
-        else
-            activeStart = math.min(0.55, dur * 0.18)
-            activeEnd = math.max(activeStart + 0.25, dur - 0.20)
-        end
-
-        local mh = (groupState and groupState.mhSpeed) or 2.2
-        local oh = groupState and groupState.ohSpeed or nil
-        local rng = (groupState and groupState.rangedSpeed) or 2.6
-        local petSpd = (groupState and groupState.petSpeed) or 2.0
-        local safeActorTotal = math.max(1, actorTotal or 1)
-
-        for idx, info in ipairs(cadenceFallbacks) do
-            local stepSec = 2.5
-            local maxCount = nil
-            local phaseShift = ((idx - 1) % 5) * 0.17
-
-            if info.isMeleeAuto then
-                if info.canon == "Off Hand" then
-                    stepSec = Clamp(oh or 1.8, 0.9, 3.6)
-                elseif oh and info.canon == "Melee" then
-                    stepSec = Clamp(1.0 / ((1.0 / mh) + (1.0 / oh)), 0.75, 3.6)
-                else
-                    stepSec = Clamp(mh, 1.0, 3.8)
-                end
-            elseif info.isRangedAuto then
-                stepSec = Clamp(rng, 1.2, 3.8)
-            elseif info.isPetAuto then
-                stepSec = Clamp(petSpd, 1.0, 3.2)
-            elseif info.isDot then
-                stepSec = Clamp(info.dotPeriod or 3.0, 1.0, 6.0)
-            elseif info.isChannel then
-                stepSec = Clamp(info.channelPeriod or 1.0, 0.8, 3.0)
-                local share = Clamp((info.total / safeActorTotal) * 1.8, 0.15, 0.95)
-                maxCount = math.max(2, math.floor(((activeEnd - activeStart) / stepSec) * share + 0.5))
-            elseif info.isPassive then
-                local isEverySwing = (info.canon == "Seal of Righteousness" or info.canon == "Flametongue Weapon")
-                stepSec = isEverySwing and Clamp(mh, 1.3, 3.6) or Clamp(mh * 1.85, 2.4, 6.0)
-                local share = Clamp((info.total / safeActorTotal) * 3.0, 0.20, 1.0)
-                maxCount = math.max(1, math.floor(((activeEnd - activeStart) / stepSec) * share + 0.5))
-            else
-                stepSec = Clamp((info.baseCastSec >= 0.5) and (info.baseCastSec + 0.4) or 3.2, 1.8, 6.5)
-                local share = Clamp((info.total / safeActorTotal) * 2.4, 0.18, 1.0)
-                maxCount = math.max(1, math.floor(((activeEnd - activeStart) / stepSec) * share + 0.5))
-            end
-
-            hitsByCanon[info.canon] = BuildEstimatedCadenceHits(
-                info.total, activeStart, activeEnd, dur, stepSec, maxCount, phaseShift
-            )
-        end
-    end
-
-    -- 5. Assemble ordered damage tracks matching C_DamageMeter's spell breakdown
-    local damageTracks = {}
-    local consumedCanon = {}
-    for _, sp in ipairs(spells or {}) do
-        local canon = CanonicalSpellName(sp.name)
-        local hits = {}
-        if not consumedCanon[canon] and hitsByCanon[canon] then
-            consumedCanon[canon] = true
-            hits = hitsByCanon[canon]
-        end
-        damageTracks[#damageTracks + 1] = {
-            name = sp.name,
-            icon = sp.icon,
-            total = sp.total or 0,
-            school = sp.school or 1,
-            hits = hits,
-        }
-    end
-
-    local buffTracks, procTracks = {}, {}
-    if ns.BuffImpact and ns.BuffImpact.BuildBuffAndProcTracks then
-        buffTracks, procTracks = ns.BuffImpact:BuildBuffAndProcTracks(
-            groupState and groupState.buffs or nil,
-            buffList,
-            groupState and groupState.procTimeline or nil,
-            procList,
-            t0,
-            t1,
-            dur
-        )
-    end
-
-    return {
-        actorName = actorName,
-        limitedHits = true,
-        duration = dur,
-        grandTotal = actorTotal or 0,
-        damageTracks = damageTracks,
-        buffTracks = buffTracks,
-        procTracks = procTracks,
-    }
-end
-
 local function BuildFallbackTimelineFromActor(actor, duration)
     local dur = math.max(1.0, duration or 1.0)
     local isUntracked = (not actor.isLocal) and (actor.untrackedGroup == true)
-    local tl = BuildGroupActorTimeline(
-        actor.name,
-        dur,
-        actor.total or 0,
-        actor.spells or {},
-        nil,
-        actor.procs or {},
-        actor.buffs or {},
-        0,
-        dur,
-        not isUntracked
-    )
-    if isUntracked then
+    if not ns.CombatLedger or not ns.CombatLedger.BuildGroupTimelineFromEvents then
+        return nil
+    end
+    local tl = ns.CombatLedger.BuildGroupTimelineFromEvents({
+        actorName            = actor.name,
+        duration             = dur,
+        actorTotal           = actor.total or 0,
+        spells               = actor.spells or {},
+        procList             = actor.procs or {},
+        buffList             = actor.buffs or {},
+        t0                   = 0,
+        t1                   = dur,
+        allowCadenceEstimate = (not isUntracked),
+    })
+    if isUntracked and tl then
         tl.untrackedGroup = true
     end
     return tl
@@ -1717,7 +395,7 @@ local function BuildOverallActorSnapshot(source, sessionDuration)
     if not isLocal then
         if #matchingFights > 0 then
             untrackedGroup = allUntracked or nil
-        elseif not groupTrackingActive then
+        elseif not (ns.CombatController and ns.CombatController.groupTrackingActive) then
             untrackedGroup = true
         end
     end
@@ -2436,7 +1114,18 @@ local function RenderNativeSessionRows(session, sessionType, titleText, buildHov
     local th = ns.GetTheme()
     local sources = (session and not ns.IsSecret(session.combatSources) and type(session.combatSources) == "table")
         and session.combatSources or {}
-    local topVal = session and session.maxAmount or 1
+    local topVal = 1
+    if session then
+        local rawMax = session.maxAmount
+        if ns.IsSecret(rawMax) then
+            topVal = rawMax
+        else
+            local nMax = ns.SafeNumber(rawMax)
+            if nMax and nMax > 0 then
+                topVal = nMax
+            end
+        end
+    end
     local dur = (not inCombat) and (GetNativeDuration(session, sessionType) or 1.0) or 1.0
 
     -- Verify ALL source fields are non-secret (protects out-of-combat player watching raid still in combat!)
@@ -3501,7 +2190,9 @@ function DamageMeter:OnSettingsChanged(reason)
         ApplyMeterOpacity()
     end
     if reason == nil or reason == "timelineThreshold" then
-        RefreshGroupRoster()
+        if ns.CombatController and ns.CombatController.RefreshGroupRoster then
+            ns.CombatController:RefreshGroupRoster()
+        end
     end
     if (reason == nil or reason == "resetRule") and not inInstance and ns.db and viewMode ~= "HISTORY" then
         if ns.db.meterResetEachCombat and viewMode == "OVERALL" and not inCombat then
@@ -3578,8 +2269,8 @@ function DamageMeter:ResetAllData(announce)
             pcall(C_DamageMeter.ResetAllCombatSessions)
         end
     end
-    if ns.Tracker and ns.Tracker.OnMeterReset then
-        ns.Tracker:OnMeterReset()
+    if ns.CombatController and ns.CombatController.OnMeterReset then
+        ns.CombatController:OnMeterReset()
     end
 
     if win and win:IsShown() then
@@ -3823,17 +2514,16 @@ local function CheckZoneAndInstance(event, isInitialLogin, isReloadingUi)
 end
 
 function DamageMeter:OnCombatStart(now)
+    local wasAlreadyInCombat = inCombat and sawDamageInCurrentCombat
     inCombat = true
     combatStartTime = now or GetTime()
-    -- Preserve opening-hit pulls where DAMAGE_METER_COMBAT_SESSION_UPDATED fired moments before PLAYER_REGEN_DISABLED!
-    sawDamageInCurrentCombat = ((combatStartTime - lastSessionUpdateTime) <= 1.0)
+    -- Preserve mid-combat /reload state as well as opening-hit pulls where SESSION_UPDATED fired moments before REGEN_DISABLED!
+    sawDamageInCurrentCombat = wasAlreadyInCombat or ((combatStartTime - lastSessionUpdateTime) <= 1.0)
     latestCurrentSegment = nil
     TouchActivity()
     StopIdleTicker()
     CloseSegmentMenu()
     ClearIdleAutoMinimize()
-
-    BeginGroupCombatTracking(combatStartTime)
 
     if inInstance then
         if viewMode == "HISTORY" then
@@ -3869,8 +2559,6 @@ function DamageMeter:OnCombatResume(now)
     CloseSegmentMenu()
     ClearIdleAutoMinimize()
 
-    ResumeGroupCombatTracking(now or GetTime())
-
     if ns.db and ns.db.showDamageMeter then
         ShowMeter()
     end
@@ -3885,20 +2573,42 @@ function DamageMeter:OnCombatEnd(endNow)
     combatEndTime = endNow or GetTime()
     TouchActivity()
     StopLiveTicker()
-    SyncGroupEventRegistration()
 
     if pendingNativeReset and C_DamageMeter and C_DamageMeter.ResetAllCombatSessions then
         pendingNativeReset = false
         pcall(C_DamageMeter.ResetAllCombatSessions)
-        if ns.Tracker and ns.Tracker.OnMeterReset then
-            ns.Tracker:OnMeterReset()
+        if ns.CombatController and ns.CombatController.OnMeterReset then
+            ns.CombatController:OnMeterReset()
         end
     end
 
-    self:ReconcileGroupPostCombatAuras(combatEndTime)
     UpdateIdleAutoHideTimer()
     if win and win:IsShown() then
         RefreshDisplay()
+    end
+end
+
+function DamageMeter:OnMeterSessionUpdated()
+    lastSessionUpdateTime = GetTime()
+    if inCombat then
+        sawDamageInCurrentCombat = true
+    end
+    if win and win:IsShown() and viewMode ~= "HISTORY" then
+        RequestRefreshDisplay()
+    end
+end
+
+function DamageMeter:OnMeterReset()
+    if ns.db then
+        ns.db.overallEpoch = (ns.db.overallEpoch or 1) + 1
+    end
+    reloggedWithSavedEpoch = false
+    latestCurrentSegment = nil
+    sawDamageInCurrentCombat = false
+    lastSessionUpdateTime = 0
+    lastFinalizedSessionID = nil
+    if win and win:IsShown() and viewMode ~= "HISTORY" then
+        RequestRefreshDisplay()
     end
 end
 
@@ -4211,9 +2921,12 @@ local function MergeContinuationActor(prevActor, prevTL, actorRec, liveTL, durat
     return mergedTL
 end
 
--- Called by Tracker once post-combat C_DamageMeter values unlock
+-- Dispatched by CombatController once post-combat C_DamageMeter values unlock
 function DamageMeter:OnCombatFinalized(localData)
-    if not ns.db then return nil end
+    if not ns.db or not localData then return nil end
+    if (not localData.hasGroupDamage) and ((localData.grandTotal or 0) <= 0) then
+        return nil
+    end
     ns.db.combatHistory = ns.db.combatHistory or {}
 
     local nativeID = localData and localData.nativeSessionID
@@ -4284,47 +2997,34 @@ function DamageMeter:OnCombatFinalized(localData)
                     phaseSpells, phaseTotal = ns.ComputeDeltaSpells(spells, prevActor.spells)
                 end
 
-                local procs, buffs = {}, {}
-                local unit = (guid and guidToUnit[guid]) or (shortName and shortNameToUnit[shortName]) or nil
-                local gst = unit and groupUnits[unit] or nil
-                if gst then
-                    classFile = classFile or gst.classFile
-                    for _, p in pairs(gst.procs or {}) do
-                        if p.count and p.count > 0 then
-                            procs[#procs + 1] = {
-                                name = p.name,
-                                icon = ns.SafeNumber(p.icon) or ns.SafeString(p.icon),
-                                count = p.count,
-                            }
-                        end
-                    end
-                    table.sort(procs, function(a, b)
-                        if a.count ~= b.count then return a.count > b.count end
-                        return (a.name or "") < (b.name or "")
-                    end)
-
-                    if phaseTotal > 0 and ns.BuffImpact and ns.BuffImpact.EstimateActorBuffContributions then
-                        local estBuffs = ns.BuffImpact:EstimateActorBuffContributions(
-                            classFile, gst.level, phaseSpells, phaseTotal, gst.buffs, t0, t1
-                        )
-                        for _, b in ipairs(estBuffs) do
-                            buffs[#buffs + 1] = {
-                                name = b.name,
-                                icon = ns.SafeNumber(b.icon) or ns.SafeString(b.icon),
-                                total = b.total,
-                                pct = (total > 0) and ((b.total / total) * 100) or 0,
-                            }
-                        end
-                    end
-                end
-
                 local tlDur = isContinuation and subDur or duration
-                local trackedGroupMember = (gst ~= nil)
-                if trackedGroupMember then
-                    liveTL = BuildGroupActorTimeline(shortName, tlDur, phaseTotal, phaseSpells, gst, procs, buffs, t0, t1)
-                else
-                    liveTL = nil
+                local trackedGroupMember, resolvedClass, rawProcs, rawBuffs, groupTL = false, classFile, nil, nil, nil
+                if localData.BuildGroupActorBundle then
+                    trackedGroupMember, resolvedClass, rawProcs, rawBuffs, groupTL =
+                        localData:BuildGroupActorBundle(guid, shortName, classFile, phaseSpells, phaseTotal, tlDur, t0, t1)
                 end
+                classFile = resolvedClass or classFile
+
+                local procs, buffs = {}, {}
+                for _, p in ipairs(rawProcs or {}) do
+                    if p.count and p.count > 0 then
+                        procs[#procs + 1] = {
+                            name  = p.name,
+                            icon  = ns.SafeNumber(p.icon) or ns.SafeString(p.icon),
+                            count = p.count,
+                        }
+                    end
+                end
+                for _, b in ipairs(rawBuffs or {}) do
+                    buffs[#buffs + 1] = {
+                        name  = b.name,
+                        icon  = ns.SafeNumber(b.icon) or ns.SafeString(b.icon),
+                        total = b.total,
+                        pct   = (total > 0) and ((b.total / total) * 100) or 0,
+                    }
+                end
+                liveTL = groupTL
+
                 actorRec = {
                     guid = guid,
                     name = shortName,
@@ -4359,11 +3059,6 @@ function DamageMeter:OnCombatFinalized(localData)
                 end
             end
         end
-    end
-
-    if pendingPostCombatRosterSync and not inCombat then
-        pendingPostCombatRosterSync = false
-        RefreshGroupRoster()
     end
 
     if not sawLocal and localData and (localData.grandTotal or 0) > 0 then
@@ -4471,6 +3166,10 @@ function DamageMeter:OnCombatFinalized(localData)
     if win and win:IsShown() then
         RefreshDisplay()
     end
+    if isContinuation and mergedLocalActor and localData then
+        localData.mergedProcEntries = mergedLocalActor.procs
+        localData.mergedBuffEntries = mergedLocalActor.buffs
+    end
     return isContinuation and mergedLocalActor or nil
 end
 
@@ -4485,8 +3184,6 @@ local function RegisterMeterEvents()
     SafeRegister(evFrame, "CHAT_MSG_SYSTEM")
     SafeRegister(evFrame, "LFG_PROPOSAL_SUCCEEDED")
     SafeRegister(evFrame, "UPDATE_INSTANCE_INFO")
-    SafeRegister(evFrame, "DAMAGE_METER_COMBAT_SESSION_UPDATED")
-    SafeRegister(evFrame, "DAMAGE_METER_RESET")
 end
 
 function DamageMeter:SetFeatureActive(activeFlag)
@@ -4495,20 +3192,11 @@ function DamageMeter:SetFeatureActive(activeFlag)
         StopLiveTicker()
         StopRefreshThrottle()
         StopIdleTicker()
-        ClearPendingGroupTimers(groupUnits)
-        wipe(groupUnits)
-        wipe(guidToUnit)
-        wipe(shortNameToUnit)
-        wipe(petUnitToOwnerUnit)
         inCombat = false
-        groupTrackingActive = false
-        pendingPostCombatRosterSync = false
-        needsGroupPostCombatReconcile = false
         pendingNativeReset = false
         sawDamageInCurrentCombat = false
         idleAutoMinimized = false
         pendingLFGInstanceEntry = false
-        if groupFrame then groupFrame:UnregisterAllEvents() end
         if evFrame then evFrame:UnregisterAllEvents() end
         if win then win:Hide() end
     else
@@ -4519,9 +3207,9 @@ function DamageMeter:SetFeatureActive(activeFlag)
         if inCombat then
             combatStartTime = GetTime()
             sawDamageInCurrentCombat = true
-            ResumeGroupCombatTracking(combatStartTime)
-        else
-            RefreshGroupRoster()
+        end
+        if ns.CombatController and ns.CombatController.RefreshGroupRoster then
+            ns.CombatController:RefreshGroupRoster()
         end
         self:ApplyVisibility()
     end
@@ -4550,19 +3238,6 @@ function DamageMeter:Init()
     end
     TouchActivity()
 
-    groupFrame = CreateFrame("Frame")
-    groupFrame:SetScript("OnEvent", function(_, event, unit, a2, a3)
-        local u = ns.SafeString(unit)
-        if not u then return end
-        if event == "UNIT_AURA" then
-            if groupUnits[u] then
-                HandleGroupUnitAura(u, a2)
-            end
-        elseif groupUnits[u] or petUnitToOwnerUnit[u] then
-            HandleGroupCastEvent(event, u, a3)
-        end
-    end)
-
     evFrame = CreateFrame("Frame")
     RegisterMeterEvents()
 
@@ -4582,12 +3257,9 @@ function DamageMeter:Init()
     evFrame:SetScript("OnEvent", function(_, event, a1, a2)
         if event == "PLAYER_ENTERING_WORLD" then
             CheckZoneAndInstance(event, ns.SafeBool(a1), ns.SafeBool(a2))
-            RefreshGroupRoster()
         elseif event == "ZONE_CHANGED_NEW_AREA" then
             CheckZoneAndInstance(event, false, false)
-            RefreshGroupRoster()
         elseif event == "GROUP_ROSTER_UPDATE" then
-            RefreshGroupRoster()
             if inInstance and ns.db and type(ns.db.lastInstance) == "table" then
                 EnrichLastInstanceRecord(nil, nil, nil, nil, nil)
             end
@@ -4612,33 +3284,10 @@ function DamageMeter:Init()
                     end
                 end
             end
-        elseif event == "DAMAGE_METER_COMBAT_SESSION_UPDATED" then
-            if ns.IsDamageDoneSessionUpdate(a1, a2) then
-                lastSessionUpdateTime = GetTime()
-                if inCombat then
-                    sawDamageInCurrentCombat = true
-                end
-                if win and win:IsShown() and viewMode ~= "HISTORY" then
-                    RequestRefreshDisplay()
-                end
-            end
-        elseif event == "DAMAGE_METER_RESET" then
-            if ns.db then
-                ns.db.overallEpoch = (ns.db.overallEpoch or 1) + 1
-            end
-            reloggedWithSavedEpoch = false
-            latestCurrentSegment = nil
-            sawDamageInCurrentCombat = false
-            lastSessionUpdateTime = 0
-            lastFinalizedSessionID = nil
-            if win and win:IsShown() and viewMode ~= "HISTORY" then
-                RequestRefreshDisplay()
-            end
         end
     end)
 
     BuildWindow()
-    RefreshGroupRoster()
 end
 
 ns.RegisterFeature({
@@ -4654,6 +3303,14 @@ ns.RegisterFeature({
     onInit = function()
         if ns.DamageMeter and ns.DamageMeter.Init then
             ns.DamageMeter:Init()
+        end
+        if ns.CombatController and ns.DamageMeter then
+            ns.CombatController:RegisterModule({
+                key = "damageMeter",
+                featureKey = "damageMeter",
+                order = 10,
+                module = ns.DamageMeter,
+            })
         end
     end,
     onSetActive = function(activeFlag)

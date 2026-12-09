@@ -571,6 +571,23 @@ function Feed:RunTestBurst()
     end
 end
 
+function Feed:OnCombatStart()
+    self:CancelTestTimers()
+end
+
+function Feed:OnCombatEvent(event)
+    if not event or not ns.db or ns.db.showDamageFeed == false then return end
+    local desc = event:DescribeFeed()
+    if not desc then return end
+    if desc.feed == "DAMAGE" then
+        self:PushDamage(desc.amount, desc.isCrit, desc.school, desc.spellName, desc.icon)
+    elseif desc.feed == "MISS" then
+        self:PushMiss(desc.missType, desc.spellName, desc.icon)
+    elseif desc.feed == "PROC" then
+        self:PushProc(desc.text, desc.icon, desc.subText)
+    end
+end
+
 function Feed:SetFeatureActive(activeFlag)
     if not activeFlag then
         self:CancelTestTimers()
@@ -606,6 +623,32 @@ ns.RegisterFeature({
         if ns.Feed and ns.Feed.Init then ns.Feed:Init() end
         if ns.DotFeed and ns.DotFeed.Init then ns.DotFeed:Init() end
         if ns.CooldownFeed and ns.CooldownFeed.Init then ns.CooldownFeed:Init() end
+        if ns.CombatController then
+            if ns.Feed then
+                ns.CombatController:RegisterModule({
+                    key = "damageFeed",
+                    featureKey = "feeds",
+                    order = 20,
+                    module = ns.Feed,
+                })
+            end
+            if ns.DotFeed then
+                ns.CombatController:RegisterModule({
+                    key = "dotFeed",
+                    featureKey = "feeds",
+                    order = 25,
+                    module = ns.DotFeed,
+                })
+            end
+            if ns.CooldownFeed then
+                ns.CombatController:RegisterModule({
+                    key = "cooldownFeed",
+                    featureKey = "feeds",
+                    order = 28,
+                    module = ns.CooldownFeed,
+                })
+            end
+        end
     end,
     onSkipped = function()
         ns.RestoreBlizzardFCTIfSaved()

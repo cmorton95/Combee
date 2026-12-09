@@ -351,7 +351,7 @@ local function ResolveBlizzButtonAtlases(skin, kind)
             end
         end
         if not skin.upAtlas then
-            skin.customTex = "Interface\\AddOns\\Combee\\Media\\CombeeFolderBtn"
+            skin.customTex = "Interface\\AddOns\\" .. ADDON .. "\\Media\\CombeeFolderBtn"
             skin.hovAtlas = ns.HasAtlas("128-RedButton-Condense-Highlight") and "128-RedButton-Condense-Highlight"
                 or (ns.HasAtlas("RedButton-Condense-Highlight") and "RedButton-Condense-Highlight" or nil)
         end
@@ -770,6 +770,54 @@ end
 function ns.SafeBool(value)
     if ns.IsSecret(value) or value == nil then return false end
     return value == true
+end
+
+--------------------------------------------------------------------------------
+-- Lightweight Lua 5.1 OOP Class & Single-Inheritance Metatable Builder
+--------------------------------------------------------------------------------
+function ns.Class(className, baseClass)
+    local cls = {}
+    cls.__index = cls
+    cls.__name = className
+    cls.super = baseClass
+    if baseClass then
+        setmetatable(cls, { __index = baseClass })
+    end
+
+    function cls:New(...)
+        local obj = setmetatable({}, self)
+        if obj.Init then
+            obj:Init(...)
+        end
+        return obj
+    end
+
+    function cls:Subclass(subName)
+        return ns.Class(subName, self)
+    end
+
+    function cls:IsA(target)
+        if target == nil then return false end
+        if type(target) == "string" then
+            if self.kind == target then return true end
+            local cur = getmetatable(self)
+            while cur do
+                if cur.__name == target or rawget(cur, "kind") == target then
+                    return true
+                end
+                cur = cur.super
+            end
+            return false
+        end
+        local cur = getmetatable(self)
+        while cur do
+            if cur == target then return true end
+            cur = cur.super
+        end
+        return false
+    end
+
+    return cls
 end
 
 --------------------------------------------------------------------------------
@@ -1690,6 +1738,9 @@ function ns.SetFeatureEnabled(key, enabled)
 end
 
 function ns.IsCombatActive()
+    if ns.CombatController and ns.CombatController.IsInCombat then
+        return ns.CombatController:IsInCombat()
+    end
     if ns.Tracker and ns.Tracker.IsInCombat then
         return ns.Tracker:IsInCombat()
     end

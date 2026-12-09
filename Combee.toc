@@ -9,12 +9,15 @@
 ## SavedVariables: CombeeDB
 
 Core.lua
+SpellCatalog.lua
+CombatEvents.lua
+CombatLedger.lua
+BuffImpact.lua
+CombatController.lua
 Feed.lua
 DotFeed.lua
 CooldownFeed.lua
 CombatSummary.lua
-BuffImpact.lua
 Timeline.lua
 DamageMeter.lua
-Tracker.lua
 Options.lua

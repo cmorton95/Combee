@@ -9,8 +9,8 @@ local Border = UI.Border
 local SetEdgesColor = UI.SetEdgesColor
 local MakeText = UI.MakeText
 
-local COMBEE_ICON_64  = "Interface\\AddOns\\Combee\\Media\\CombeeIcon64"
-local COMBEE_ICON_128 = "Interface\\AddOns\\Combee\\Media\\CombeeIcon128"
+local COMBEE_ICON_64  = "Interface\\AddOns\\" .. ADDON .. "\\Media\\CombeeIcon64"
+local COMBEE_ICON_128 = "Interface\\AddOns\\" .. ADDON .. "\\Media\\CombeeIcon128"
 
 local win
 local controls = {}

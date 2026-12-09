@@ -1,0 +1,974 @@
+local ADDON, ns = ...
+
+--------------------------------------------------------------------------------
+-- CombatEvents — Object-Oriented Combat Domain Event Hierarchy
+--
+-- Every combat occurrence is modeled as an instance of `CombatEvent` or one of
+-- its specialized subclasses:
+--   CombatEvent
+--     ├── CastEvent      (player, pet & group member spell/ability casts & channels)
+--     ├── DoTEvent       (active DoT debuffs, traps & channeled periodic effects)
+--     ├── DamageEvent    (attributed direct hits: melee, ranged, spell, pet, on-hit, reflect)
+--     │     └── DoTTickEvent (individual periodic tick linked to a parent DoTEvent)
+--     ├── MissEvent      (attributed avoids/mitigations: Miss, Dodge, Parry, Resist, etc.)
+--     ├── AuraEvent      (buff/aura lifecycle with intervals, auraInstanceID & secret unlock)
+--     └── ProcEvent      (combat proc activations & extra-attack triggers)
+--------------------------------------------------------------------------------
+
+local Clamp = ns.Clamp
+local CleanSpellName = ns.CleanSpellName
+local CanonicalSpellName = ns.CanonicalSpellName
+local SpellCatalog = ns.SpellCatalog
+
+--------------------------------------------------------------------------------
+-- CombatSignal: Value object wrapping an incoming raw combat hit/miss signal
+--------------------------------------------------------------------------------
+local CombatSignal = ns.Class("CombatSignal")
+ns.CombatSignal = CombatSignal
+
+function CombatSignal:Init(spec)
+    local act = ns.SafeString(spec.action)
+    local desc = ns.SafeString(spec.descriptor) or ""
+    local isSecretAmt = ns.IsSecret(spec.amount)
+    local nonSecretAmt = nil
+    if not isSecretAmt then
+        nonSecretAmt = ns.SafeNumber(spec.amount)
+    end
+
+    self.timestamp       = spec.timestamp or GetTime()
+    self.unitTarget      = ns.SafeString(spec.unitTarget)
+    self.targetName      = ns.SafeString(spec.targetName)
+    self.targetKey       = self.targetName or "_default"
+    self.targetType      = ns.SafeString(spec.targetType)
+    self.action          = act
+    self.descriptor      = desc
+    self.amount          = spec.amount -- may be a Forever 16001 secret value; keep opaque!
+    self.isSecretAmount  = isSecretAmt
+    self.nonSecretAmount = nonSecretAmt
+    self.schoolMask      = ns.SafeNumber(spec.schoolMask)
+    self.isCrit          = (desc == "CRITICAL")
+    self.missLabel       = act and SpellCatalog.MISS_LABELS[act] or nil
+    self.isMiss          = (self.missLabel ~= nil)
+end
+
+-- Forever 16001 guardrail: Next-melee abilities (Raptor Strike, Heroic Strike, Cleave, Maul)
+-- emit a secret-0 trigger WOUND right before the boosted weapon swing.
+function CombatSignal:IsZeroTriggerCandidate()
+    return self.isSecretAmount or (self.nonSecretAmount == nil or self.nonSecretAmount <= 0)
+end
+
+function CombatSignal:IsPhysical()
+    return self.schoolMask == nil or self.schoolMask == 1
+end
+
+function CombatSignal:IsMagical()
+    return self.schoolMask ~= nil and self.schoolMask > 1
+end
+
+--------------------------------------------------------------------------------
+-- CombatEvent: Primary Base Class for all events in CombatLedger
+--------------------------------------------------------------------------------
+local CombatEvent = ns.Class("CombatEvent")
+CombatEvent.kind = "BASE"
+ns.CombatEvent = CombatEvent
+
+function CombatEvent:Init(spec)
+    spec = spec or {}
+    self.id             = nil -- assigned sequentially by CombatLedger:Record(event)
+    self.timestamp      = spec.timestamp or GetTime()
+    self.actorKey       = spec.actorKey or "player"
+    self.actorUnit      = ns.SafeString(spec.actorUnit) or "player"
+    self.ownerUnit      = ns.SafeString(spec.ownerUnit) or "player"
+    self.actorGUID      = ns.SafeString(spec.actorGUID)
+    self.actorName      = ns.SafeString(spec.actorName)
+    self.isLocalPlayer  = (spec.isLocalPlayer ~= nil) and (spec.isLocalPlayer == true) or (self.actorKey == "player")
+    self.isPet          = (spec.isPet == true)
+    self.targetUnit     = ns.SafeString(spec.targetUnit)
+    self.targetName     = ns.SafeString(spec.targetName)
+    self.targetKey      = ns.SafeString(spec.targetKey) or self.targetName or "_default"
+    self.targetType     = ns.SafeString(spec.targetType)
+    self.auraInstanceID = ns.SafeNumber(spec.auraInstanceID)
+    self.causeEventID   = ns.SafeNumber(spec.causeEventID)
+    self.via            = ns.SafeString(spec.via)
+
+    self:SetSpellIdentity(spec.spellName, spec.spellID, spec.icon, spec.school)
+end
+
+function CombatEvent:SetSpellIdentity(spellName, spellID, icon, school)
+    local cleanName = ns.SafeString(spellName)
+    if cleanName and cleanName ~= "" then
+        self.spellName = cleanName
+        self.canonicalName = CanonicalSpellName(cleanName)
+    end
+    local sid = ns.SafeNumber(spellID)
+    if sid then
+        self.spellID = sid
+    end
+    local cleanIcon = ns.SafeNumber(icon) or ns.SafeString(icon)
+    if cleanIcon then
+        self.icon = cleanIcon
+    end
+    local sch = ns.SafeNumber(school)
+    if sch then
+        self.school = sch
+    end
+end
+
+function CombatEvent:BelongsToLocalPlayer()
+    return self.isLocalPlayer == true
+end
+
+function CombatEvent:LinkAuraInstance(auraInstanceID)
+    local id = ns.SafeNumber(auraInstanceID)
+    if id then
+        self.auraInstanceID = id
+    end
+    return self
+end
+
+function CombatEvent:LinkCause(causeEvent)
+    if causeEvent and causeEvent.id then
+        self.causeEventID = causeEvent.id
+    end
+    return self
+end
+
+function CombatEvent:MatchesAuraInstance(auraInstanceID)
+    return self.auraInstanceID ~= nil and self.auraInstanceID == auraInstanceID
+end
+
+function CombatEvent:DescribeFeed()
+    return nil
+end
+
+function CombatEvent:Describe()
+    return string.format(
+        "%s#%s @%.2f actor=%s spell=%s school=%s via=%s aura=%s",
+        tostring(self.kind),
+        tostring(self.id or "?"),
+        self.timestamp or 0,
+        tostring(self.actorKey),
+        tostring(self.spellName or "?"),
+        tostring(self.school or "-"),
+        tostring(self.via or "-"),
+        tostring(self.auraInstanceID or "-")
+    )
+end
+
+--------------------------------------------------------------------------------
+-- DamageEvent: Direct combat hit (melee, ranged, spell, next-melee, on-hit, reflect, pet)
+--------------------------------------------------------------------------------
+local DamageEvent = CombatEvent:Subclass("DamageEvent")
+DamageEvent.kind = "DAMAGE"
+ns.DamageEvent = DamageEvent
+
+function DamageEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    local isSec = ns.IsSecret(spec.amount)
+    local numAmt = nil
+    if not isSec then
+        numAmt = ns.SafeNumber(spec.amount)
+    end
+
+    self.amount             = spec.amount
+    self.isSecretAmount     = isSec
+    self.exactNumericAmount = numAmt
+    self.resolvedDamage     = numAmt or 0
+    self.isCrit             = (spec.isCrit == true)
+    self.school             = self.school or 1
+    self.bucket             = SpellCatalog:ClassifyDamageBucket(self.canonicalName or "Melee", self.school)
+    local critMult          = (self.bucket == "spell") and 1.5 or 2.0
+    self.baseWeight         = self.isCrit and critMult or 1.0
+end
+
+function DamageEvent:IsPeriodic()
+    return false
+end
+
+function DamageEvent:ComputeEffectiveWeight(burstMultiplier)
+    if self.isPet then
+        return self.baseWeight
+    end
+    return self.baseWeight * (burstMultiplier or 1.0)
+end
+
+function DamageEvent:ComputeBuffContribution(effects, stats, addMAP, addRAP, addPhysCrit, addSpellCrit)
+    if self.isPet or not effects then return 0 end
+    local dmg = self.resolvedDamage or 0
+    if dmg <= 0 then return 0 end
+
+    if effects.targetType and self.targetType ~= effects.targetType then
+        return 0
+    end
+
+    local b = self.bucket
+    local est = 0
+
+    if b == "meleeAuto" or b == "meleeAbility" then
+        if addMAP > 0 then
+            local apShare = Clamp((addMAP / 14) / stats.meleeDPS, 0, 0.60)
+            est = est + (dmg * apShare)
+        end
+        if b == "meleeAuto" and (effects.meleeHaste or 0) > 0 then
+            est = est + (dmg * (effects.meleeHaste / (1 + effects.meleeHaste)))
+        end
+        if addPhysCrit > 0 then
+            est = est + (dmg * (addPhysCrit / (1 + stats.physCrit)))
+        end
+    elseif b == "rangedAuto" or b == "rangedAbility" then
+        if addRAP > 0 then
+            local rapShare = Clamp((addRAP / 14) / stats.rangedDPS, 0, 0.60)
+            est = est + (dmg * rapShare)
+        end
+        if b == "rangedAuto" and (effects.rangedHaste or 0) > 0 then
+            est = est + (dmg * (effects.rangedHaste / (1 + effects.rangedHaste)))
+        end
+        if addPhysCrit > 0 then
+            est = est + (dmg * (addPhysCrit / (1 + stats.rangedCrit)))
+        end
+    elseif b == "spell" then
+        if (effects.spellHaste or 0) > 0 then
+            est = est + (dmg * (effects.spellHaste / (1 + effects.spellHaste)))
+        end
+        if addSpellCrit > 0 then
+            est = est + (dmg * ((addSpellCrit * 0.5) / (1 + stats.spellCrit * 0.5)))
+        end
+        if (effects.sp or 0) > 0 then
+            local spShare = Clamp(effects.sp / (180 + stats.spellPower), 0, 0.55)
+            est = est + (dmg * spShare)
+        end
+    end
+
+    if effects.schoolDmgPct and self.school and effects.schoolDmgPct[self.school] then
+        local pct = effects.schoolDmgPct[self.school]
+        est = est + (dmg * (pct / (1 + pct)))
+    end
+
+    if (effects.dmgPct or 0) > 0 then
+        est = est + (dmg * (effects.dmgPct / (1 + effects.dmgPct)))
+    end
+
+    return math.min(est, dmg)
+end
+
+function DamageEvent:DescribeFeed()
+    if not self:BelongsToLocalPlayer() then return nil end
+    return {
+        feed      = "DAMAGE",
+        amount    = self.amount,
+        isCrit    = self.isCrit,
+        school    = self.school,
+        spellName = self.spellName,
+        icon      = self.icon,
+    }
+end
+
+function DamageEvent:ToTimelineHit(t0, duration)
+    return {
+        t          = Clamp((self.timestamp or t0) - t0, 0, duration),
+        damage     = math.floor((self.resolvedDamage or 0) + 0.5),
+        rawAmount  = self.amount,
+        isCrit     = self.isCrit and true or false,
+        targetType = self.targetType,
+    }
+end
+
+--------------------------------------------------------------------------------
+-- DoTTickEvent: Individual periodic tick spawned by a parent DoTEvent
+--------------------------------------------------------------------------------
+local DoTTickEvent = DamageEvent:Subclass("DoTTickEvent")
+DoTTickEvent.kind = "DOT_TICK"
+ns.DoTTickEvent = DoTTickEvent
+
+function DoTTickEvent:IsPeriodic()
+    return true
+end
+
+function DoTTickEvent:DescribeFeed()
+    if not self:BelongsToLocalPlayer() then return nil end
+    if ns.db and ns.db.showDotFeed then
+        return {
+            feed      = "DOT",
+            key       = self.spellName,
+            spellName = self.spellName,
+            icon      = self.icon,
+            amount    = self.amount,
+            school    = self.school,
+        }
+    end
+    return DamageEvent.DescribeFeed(self)
+end
+
+--------------------------------------------------------------------------------
+-- MissEvent: Attributed player or pet miss / dodge / parry / resist / block / etc.
+--------------------------------------------------------------------------------
+local MissEvent = CombatEvent:Subclass("MissEvent")
+MissEvent.kind = "MISS"
+ns.MissEvent = MissEvent
+
+function MissEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    self.school     = self.school or 1
+    self.missAction = ns.SafeString(spec.missAction) or "MISS"
+    self.missType   = ns.SafeString(spec.missType) or SpellCatalog.MISS_LABELS[self.missAction] or "Miss"
+end
+
+function MissEvent:DescribeFeed()
+    if not self:BelongsToLocalPlayer() then return nil end
+    return {
+        feed      = "MISS",
+        missType  = self.missType,
+        spellName = self.spellName,
+        icon      = self.icon,
+    }
+end
+
+function MissEvent:ToTimelineHit(t0, duration)
+    return {
+        t          = Clamp((self.timestamp or t0) - t0, 0, duration),
+        damage     = 0,
+        isCrit     = false,
+        isMiss     = true,
+        missType   = self.missType,
+        targetType = self.targetType,
+    }
+end
+
+--------------------------------------------------------------------------------
+-- CastEvent: Spell/ability cast or channel initiation (player, pet, or group actor)
+--------------------------------------------------------------------------------
+local CastEvent = CombatEvent:Subclass("CastEvent")
+CastEvent.kind = "CAST"
+ns.CastEvent = CastEvent
+
+function CastEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    local now = self.timestamp
+    self.rawSpellID       = spec.rawSpellID -- in-memory only (may unlock post-combat for group units)
+    self.isManual         = (spec.isManual == true)
+    self.castDuration     = ns.SafeNumber(spec.castDuration) or 0
+    self.likelySelfBuff   = (spec.likelySelfBuff == true)
+    self.isRangedAuto     = (spec.isRangedAuto == true)
+    self.isNextMelee      = (spec.isNextMelee == true)
+    self.sawZeroTrigger   = false
+    self.isChannel        = (spec.isChannel == true)
+    self.channelStopAt    = ns.SafeNumber(spec.channelStopAt)
+    self.isNonDamaging    = (spec.isNonDamaging == true)
+    self.expectsDirectHit = (spec.expectsDirectHit == true)
+    self.impactConsumed   = false
+
+    local window = 2.4
+    if self.isNextMelee then
+        window = 0.35
+    elseif self.isPet then
+        window = 0.20
+    end
+    self.expiresAt = spec.expiresAt or (now + window)
+end
+
+function CastEvent:IsPendingImpact(now)
+    return self.expectsDirectHit and (not self.impactConsumed) and (now <= self.expiresAt)
+end
+
+function CastEvent:StopChannel(now)
+    if self.isChannel and not self.channelStopAt then
+        self.channelStopAt = now or GetTime()
+    end
+end
+
+function CastEvent:ResolveDynamicIcon()
+    if self.isPet then
+        return ns.GetPetIconSafe()
+    end
+    if self.spellName == "Auto Shot" or self.spellName == "Throw" then
+        return ns.GetRangedIcon()
+    end
+    return self.icon
+end
+
+function CastEvent:SpawnImpactEvent(signal, viaOverride)
+    self.impactConsumed = true
+    local baseClean = CleanSpellName(self.spellName) or self.spellName or "Attack"
+    local dispName = self.isPet and ("Pet: " .. baseClean) or baseClean
+    local resolvedIcon = self:ResolveDynamicIcon()
+    local sch = signal.schoolMask or self.school or 1
+    local via = viaOverride or (self.isPet and "pet_ability" or "cast")
+
+    if signal.isMiss then
+        return MissEvent:New({
+            timestamp    = signal.timestamp,
+            actorKey     = self.actorKey,
+            actorUnit    = self.actorUnit,
+            ownerUnit    = self.ownerUnit,
+            isPet        = self.isPet,
+            targetUnit   = signal.unitTarget,
+            targetName   = signal.targetName,
+            targetKey    = signal.targetKey,
+            targetType   = signal.targetType,
+            spellID      = self.spellID,
+            spellName    = dispName,
+            icon         = resolvedIcon,
+            school       = sch,
+            missAction   = signal.action,
+            missType     = signal.missLabel,
+            causeEventID = self.id,
+            via          = via,
+        })
+    end
+
+    return DamageEvent:New({
+        timestamp    = signal.timestamp,
+        actorKey     = self.actorKey,
+        actorUnit    = self.actorUnit,
+        ownerUnit    = self.ownerUnit,
+        isPet        = self.isPet,
+        targetUnit   = signal.unitTarget,
+        targetName   = signal.targetName,
+        targetKey    = signal.targetKey,
+        targetType   = signal.targetType,
+        spellID      = self.spellID,
+        spellName    = dispName,
+        icon         = resolvedIcon,
+        school       = sch,
+        amount       = signal.amount,
+        isCrit       = signal.isCrit,
+        causeEventID = self.id,
+        via          = via,
+    })
+end
+
+-- Encapsulates Forever 16001 on-next-melee state machine (Raptor Strike, Heroic Strike, Cleave, Maul)
+function CastEvent:EvaluateNextMeleeSignal(signal, actorState)
+    local now = signal.timestamp
+    if now > self.expiresAt then
+        self.impactConsumed = true
+        return "EXPIRED", nil
+    end
+    if not signal:IsPhysical() then
+        return "IGNORE", nil
+    end
+    if not signal.isMiss then
+        if (not self.sawZeroTrigger) and (not signal.isCrit) and signal:IsZeroTriggerCandidate() then
+            self.sawZeroTrigger = true
+            return "SUPPRESS_ZERO_TRIGGER", nil
+        end
+    end
+
+    if actorState and actorState.AdvanceMainHandSwing then
+        actorState:AdvanceMainHandSwing(now)
+    end
+    return "MATCHED", self:SpawnImpactEvent(signal, "next_melee")
+end
+
+function CastEvent:MatchesDirectSignal(signal, actorState, strictSchoolOnly)
+    local now = signal.timestamp
+    if not self:IsPendingImpact(now) then
+        return false
+    end
+    if self.isPet then
+        if not actorState or not actorState:IsPetAttackingTarget() then
+            return false
+        end
+        if (now - (actorState.lastPlayerCastTime or 0)) <= 0.12 then
+            return false
+        end
+    end
+
+    local mask = signal.schoolMask
+    if strictSchoolOnly then
+        return mask ~= nil and self.school ~= nil and self.school == mask
+    end
+    return (not mask) or (self.school == nil) or (self.school == mask)
+end
+
+-- Post-combat secret spellID unlock for group-unit CastEvents
+function CastEvent:TryUnlockSpellIdentity()
+    if self.spellName then
+        return true
+    end
+    local sid = ns.SafeNumber(self.rawSpellID)
+    if not sid then
+        return false
+    end
+    local sName, sIcon = ns.GetSpellInfoSafe(sid)
+    if not sName then
+        return false
+    end
+    local display = self.isPet and ("Pet: " .. sName) or sName
+    self:SetSpellIdentity(display, sid, sIcon, SpellCatalog:GetKnownSchool(sName))
+    if self.isPet then
+        self.isNonDamaging = SpellCatalog:IsNonDamaging(sName) or (SpellCatalog.NON_DAMAGING_PET_CASTS[sName] == true)
+    else
+        self.isNonDamaging = SpellCatalog:IsNonDamaging(sName)
+    end
+    return true
+end
+
+--------------------------------------------------------------------------------
+-- DoTEvent: Active periodic damage lifecycle (DoTs, Traps, and Channeled spells)
+--------------------------------------------------------------------------------
+local DoTEvent = CombatEvent:Subclass("DoTEvent")
+DoTEvent.kind = "DOT"
+ns.DoTEvent = DoTEvent
+
+function DoTEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    local meta = spec.meta or {}
+    local now = self.timestamp
+    local isChannel = (spec.isChannel == true) or (meta.isChannel == true)
+    local isTrap = (spec.isTrap == true) or (meta.isTrap == true)
+    local isAoE = (spec.isAoE == true) or (meta.isAoE == true)
+    local period = ns.SafeNumber(spec.period) or ns.SafeNumber(meta.period) or (isChannel and 1.0 or 3.0)
+    local duration = ns.SafeNumber(spec.duration) or ns.SafeNumber(meta.duration) or (isChannel and 3.5 or 24.0)
+    local phaseLocked = (spec.phaseLocked == true)
+
+    self.school       = self.school or ns.SafeNumber(meta.school)
+    self.period       = period
+    self.duration     = duration
+    self.appliedAt    = now
+    self.expiresAt    = ns.SafeNumber(spec.expiresAt) or (now + duration)
+    self.isChannel    = isChannel
+    self.isTrap       = isTrap
+    self.isAoE        = isAoE
+    self.hasDirectHit = (meta.hasDirectHit == true)
+    self.phaseLocked  = phaseLocked
+    self.stoppedAt    = nil
+    self.tickCount    = 0
+    self.tickEventIDs = {}
+
+    if isTrap or isAoE then
+        self.targetKey = "_aoe"
+    end
+
+    -- Traps placed on the ground wait for their first trigger tick (`nextTickAt = nil`)
+    -- unless already phase-locked from an active target aura scan!
+    if phaseLocked or not isTrap then
+        self.nextTickAt = now + period
+    else
+        self.nextTickAt = nil
+    end
+end
+
+function DoTEvent:IsAlive(now)
+    if self.isChannel then
+        if self.stoppedAt and (now - self.stoppedAt) > 0.25 then
+            return false
+        end
+        if self.expiresAt and now > (self.expiresAt + 0.35) then
+            return false
+        end
+        return true
+    end
+    if self.stoppedAt and now >= self.stoppedAt then
+        return false
+    end
+    return now <= (self.expiresAt or 0)
+end
+
+function DoTEvent:Stop(now, immediateExpire)
+    local t = now or GetTime()
+    self.stoppedAt = t
+    if immediateExpire or not self.isChannel then
+        self.expiresAt = math.min(self.expiresAt or t, t)
+    end
+end
+
+function DoTEvent:RefreshApplication(now, meta, icon, phaseLocked)
+    meta = meta or {}
+    local period = ns.SafeNumber(meta.period) or self.period or 3.0
+    local ttl = ns.SafeNumber(meta.duration) or self.duration or 24.0
+    local locked = (phaseLocked == true)
+
+    self.appliedAt   = now
+    self.period      = period
+    self.duration    = ttl
+    self.expiresAt   = now + ttl
+    self.stoppedAt   = nil
+    self.phaseLocked = locked
+    if icon then
+        self.icon = ns.SafeNumber(icon) or ns.SafeString(icon) or self.icon
+    end
+    if meta.school then
+        self.school = ns.SafeNumber(meta.school) or self.school
+    end
+
+    if locked or not self.isTrap then
+        self.nextTickAt = now + period
+    else
+        self.nextTickAt = nil
+    end
+end
+
+function DoTEvent:ScoreInitialMiss(signal, activeTargetKey, now)
+    if self.isChannel or self.isTrap or self.phaseLocked or not self:IsAlive(now) then
+        return nil
+    end
+    if self.targetKey ~= "_aoe" and self.targetKey ~= activeTargetKey then
+        return nil
+    end
+    local mask = signal.schoolMask
+    if mask and self.school and self.school ~= mask then
+        return nil
+    end
+    local maxWindow = ((self.school or 1) == 1) and 0.35 or math.min(1.35, (self.period or 3.0) * 0.70)
+    local age = now - (self.appliedAt or self.timestamp or 0)
+    if age >= -0.05 and age <= maxWindow then
+        return age
+    end
+    return nil
+end
+
+function DoTEvent:SpawnInitialMissEvent(signal, now)
+    self:Stop(now, true)
+    return MissEvent:New({
+        timestamp      = now,
+        actorKey       = self.actorKey,
+        actorUnit      = self.actorUnit,
+        ownerUnit      = self.ownerUnit,
+        targetUnit     = signal.unitTarget,
+        targetName     = signal.targetName,
+        targetKey      = signal.targetKey,
+        targetType     = signal.targetType,
+        spellID        = self.spellID,
+        spellName      = self.spellName,
+        icon           = self.icon,
+        school         = signal.schoolMask or self.school or 1,
+        missAction     = signal.action,
+        missType       = signal.missLabel,
+        auraInstanceID = self.auraInstanceID,
+        causeEventID   = self.id,
+        via            = "dot_cast_miss",
+    })
+end
+
+function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now)
+    if not self:IsAlive(now) then
+        return nil
+    end
+    if self.school ~= schoolMask then
+        return nil
+    end
+
+    if self.isChannel then
+        local chanPeriod = self.period or 1.0
+        local err = math.abs(now - (self.nextTickAt or now))
+        local chanTol = self.phaseLocked and math.max(0.50, chanPeriod * 0.50) or (chanPeriod + 0.35)
+        if err <= chanTol then
+            return err
+        end
+        return nil
+    end
+
+    local score
+    local maxTol
+    if self.isTrap and not self.nextTickAt then
+        score = 0.45
+        maxTol = 0.80
+    else
+        local period = self.period or 3.0
+        while self.nextTickAt and (now - self.nextTickAt) > (period * 0.65) do
+            self.nextTickAt = self.nextTickAt + period
+        end
+        score = math.abs(now - (self.nextTickAt or now))
+        if self.phaseLocked then
+            maxTol = math.min(0.65, math.max(0.45, period * 0.35))
+        else
+            maxTol = math.min(0.95, math.max(0.60, period * 0.48))
+        end
+    end
+
+    if (not self.isAoE) and (not self.isTrap) and activeTargetName and self.targetName and self.targetName ~= activeTargetName then
+        score = score + 1.50
+    end
+
+    if score <= maxTol then
+        return score
+    end
+    return nil
+end
+
+function DoTEvent:SpawnTickEvent(signal, now, viaOverride)
+    local period = self.period or (self.isChannel and 1.0 or 3.0)
+    local wasLocked = self.phaseLocked
+    self.phaseLocked = true
+    self.nextTickAt = now + period
+    if self.isTrap and not wasLocked then
+        self.expiresAt = now + 22
+    end
+    self.tickCount = (self.tickCount or 0) + 1
+
+    local via = viaOverride or (self.isChannel and "channel_tick" or "dot_phase")
+    return DoTTickEvent:New({
+        timestamp      = now,
+        actorKey       = self.actorKey,
+        actorUnit      = self.actorUnit,
+        ownerUnit      = self.ownerUnit,
+        targetUnit     = signal.unitTarget,
+        targetName     = signal.targetName or self.targetName,
+        targetKey      = self.targetKey,
+        targetType     = signal.targetType or self.targetType,
+        spellID        = self.spellID,
+        spellName      = self.spellName,
+        icon           = self.icon,
+        school         = signal.schoolMask or self.school or 1,
+        amount         = signal.amount,
+        isCrit         = signal.isCrit,
+        auraInstanceID = self.auraInstanceID,
+        causeEventID   = self.id,
+        via            = via,
+    })
+end
+
+--------------------------------------------------------------------------------
+-- AuraEvent: Unified helpful buff / secret auraInstanceID lifecycle event
+--------------------------------------------------------------------------------
+local AuraEvent = CombatEvent:Subclass("AuraEvent")
+AuraEvent.kind = "AURA"
+ns.AuraEvent = AuraEvent
+
+function AuraEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    self.isSecret      = (self.spellName == nil)
+    self.isHarmful     = (spec.isHarmful == true)
+    self.effects       = spec.effects
+    self.auraDuration  = ns.SafeNumber(spec.auraDuration)
+    self.addedAt       = ns.SafeNumber(spec.addedAt)
+    self.refreshes     = {}
+    self.removedAt     = nil
+    self.intervals     = {}
+    self.openIdx       = nil
+    self.hasOpenAtEnd  = nil
+    self.instanceIDs   = {}
+    self.isKnownProc   = (self.spellName ~= nil and SpellCatalog.KNOWN_PROC_AURAS[self.spellName] == true)
+    self.isStanding    = (spec.isStanding == true)
+
+    if self.auraInstanceID then
+        self.instanceIDs[self.auraInstanceID] = true
+    end
+
+    if spec.openInterval then
+        self:OpenOrExtendInterval(
+            self.timestamp,
+            spec.auraDuration,
+            spec.effects,
+            self.icon,
+            spec.isStanding,
+            spec.startLead
+        )
+    end
+end
+
+function AuraEvent:BindInstanceID(auraInstanceID)
+    local id = ns.SafeNumber(auraInstanceID)
+    if id then
+        self.auraInstanceID = id
+        self.instanceIDs[id] = true
+    end
+end
+
+function AuraEvent:UnbindInstanceID(auraInstanceID)
+    local id = ns.SafeNumber(auraInstanceID)
+    if id then
+        self.instanceIDs[id] = nil
+        if self.auraInstanceID == id then
+            self.auraInstanceID = next(self.instanceIDs)
+        end
+    end
+end
+
+function AuraEvent:RecordRefreshTimestamp(now)
+    local lastT = self.refreshes[#self.refreshes] or self.addedAt or 0
+    if (now - lastT) >= 0.45 and #self.refreshes < 40 then
+        self.refreshes[#self.refreshes + 1] = now
+        return true
+    end
+    return false
+end
+
+function AuraEvent:OpenOrExtendInterval(t, rawAuraDuration, usedEffects, icon, forceStanding, startLead)
+    if usedEffects then
+        self.effects = usedEffects
+    end
+    if icon and not self.icon then
+        self.icon = ns.SafeNumber(icon) or ns.SafeString(icon)
+    end
+
+    local cleanName = self.spellName or ""
+    local rawDur = ns.SafeNumber(rawAuraDuration)
+    local isPermanentAura = (rawDur ~= nil and rawDur == 0)
+    local explicitDur = (rawDur and rawDur > 0) and rawDur or nil
+    local isStanding = (forceStanding == true)
+        or isPermanentAura
+        or self.isStanding
+        or (cleanName:find("^Aspect of ") ~= nil)
+        or (cleanName:find(" Aura$") ~= nil)
+
+    self.isStanding = isStanding
+    local fallbackDur = (self.effects and self.effects.duration) or (isStanding and 3600 or 15)
+    local dur = explicitDur or fallbackDur
+    local effStart = isStanding and t or (t + (startLead or 0))
+    local effStop = nil
+    if isStanding then
+        if explicitDur then
+            effStop = t + explicitDur
+        end
+    else
+        effStop = t + dur
+    end
+
+    local curIv = self.openIdx and self.intervals[self.openIdx]
+    if curIv and (curIv.stop == nil or t <= curIv.stop + 0.1) then
+        curIv.stop = effStop
+    else
+        self.intervals[#self.intervals + 1] = { start = effStart, stop = effStop }
+        self.openIdx = #self.intervals
+    end
+end
+
+function AuraEvent:CloseInterval(stopTime)
+    self.removedAt = stopTime
+    if not self.openIdx then return end
+    local iv = self.intervals[self.openIdx]
+    if iv then
+        if iv.stop == nil or stopTime < iv.stop then
+            iv.stop = stopTime
+        end
+    end
+    self.openIdx = nil
+end
+
+function AuraEvent:PrepareForCombatResume()
+    if self.hasOpenAtEnd and #self.intervals > 0 then
+        local lastIv = self.intervals[#self.intervals]
+        if self.isStanding then
+            lastIv.stop = nil
+        elseif self.auraDuration and self.auraDuration > 0 then
+            lastIv.stop = math.max(lastIv.stop or 0, (lastIv.start or 0) + self.auraDuration)
+        elseif self.effects and self.effects.duration and self.effects.duration > 0 then
+            lastIv.stop = math.max(lastIv.stop or 0, (lastIv.start or 0) + self.effects.duration)
+        else
+            lastIv.stop = nil
+        end
+        self.openIdx = #self.intervals
+    end
+    self.hasOpenAtEnd = nil
+end
+
+function AuraEvent:FinalizeAtCombatEnd(stopT)
+    if self.openIdx ~= nil then
+        self.hasOpenAtEnd = true
+    end
+    for i = 1, #self.intervals do
+        local iv = self.intervals[i]
+        if iv.stop == nil or iv.stop > stopT then
+            iv.stop = stopT
+        end
+    end
+    self.openIdx = nil
+end
+
+function AuraEvent:IsActiveAt(t)
+    if not t then return false end
+    for i = 1, #self.intervals do
+        local iv = self.intervals[i]
+        if t >= iv.start and (iv.stop == nil or t <= iv.stop) then
+            return true
+        end
+    end
+    return false
+end
+
+function AuraEvent:GetUptimeFraction(t0, t1)
+    local fightDur = math.max(0.5, (t1 or 0) - (t0 or 0))
+    local total = 0
+    for i = 1, #self.intervals do
+        local iv = self.intervals[i]
+        local s = math.max(t0, iv.start or t0)
+        local e = math.min(t1, iv.stop or t1)
+        if e > s then
+            total = total + (e - s)
+        end
+    end
+    return Clamp(total / fightDur, 0, 1)
+end
+
+-- Absorbs recorded mid-combat non-secret timestamps from a secret-name AuraEvent
+function AuraEvent:MergeSecretTimelineFrom(secretEvent, t0, stopT)
+    if not secretEvent or secretEvent == self then return end
+    if secretEvent.addedAt and (not self.addedAt or secretEvent.addedAt < self.addedAt) then
+        self.addedAt = secretEvent.addedAt
+    end
+    for i = 1, #(secretEvent.refreshes or {}) do
+        self:RecordRefreshTimestamp(secretEvent.refreshes[i])
+    end
+    if secretEvent.auraInstanceID then
+        self:BindInstanceID(secretEvent.auraInstanceID)
+    end
+    if self.addedAt and self.intervals[1] then
+        local earliest = math.max(t0, math.min(stopT, self.addedAt))
+        if earliest < (self.intervals[1].start or stopT) then
+            self.intervals[1].start = earliest
+        end
+    end
+end
+
+-- Computes exact proc trigger timestamps from recorded secret `auraInstanceID` events once unlocked
+function AuraEvent:BuildRecoveredProcTimestamps(procName, startFloor, endTime, rawExpiration, rawDuration, wasPreCombatBuff)
+    local triggers = {}
+    if self.addedAt and self.addedAt >= (startFloor - 0.15) and self.addedAt <= (endTime + 0.15) then
+        triggers[#triggers + 1] = math.max(startFloor, math.min(endTime, self.addedAt))
+    end
+    if not SpellCatalog.STACK_CONSUMING_PROCS[procName] then
+        for i = 1, #self.refreshes do
+            local rt = self.refreshes[i]
+            if rt >= (startFloor - 0.15) and rt <= (endTime + 0.15) then
+                triggers[#triggers + 1] = math.max(startFloor, math.min(endTime, rt))
+            end
+        end
+    end
+
+    local rawTrig = nil
+    if rawExpiration and rawDuration and rawDuration > 0 and rawExpiration > 0 then
+        rawTrig = rawExpiration - rawDuration
+    end
+    if rawTrig ~= nil and rawTrig >= (startFloor - 0.25) and rawTrig <= (endTime + 0.25) then
+        local clampedRaw = math.max(startFloor, math.min(endTime, rawTrig))
+        if #triggers == 0 or math.abs(clampedRaw - triggers[#triggers]) > 0.45 then
+            triggers[#triggers + 1] = clampedRaw
+        end
+    elseif #triggers == 0 and rawTrig == nil and not wasPreCombatBuff then
+        triggers[#triggers + 1] = endTime
+    end
+
+    if #triggers > 1 then
+        table.sort(triggers)
+    end
+    return triggers
+end
+
+--------------------------------------------------------------------------------
+-- ProcEvent: Combat proc activation (damage, haste, utility, reactive, or extra swings)
+--------------------------------------------------------------------------------
+local ProcEvent = CombatEvent:Subclass("ProcEvent")
+ProcEvent.kind = "PROC"
+ns.ProcEvent = ProcEvent
+
+function ProcEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    self.subText     = ns.SafeString(spec.subText)
+    self.sourceTag   = ns.SafeString(spec.sourceTag) or "PROC"
+    self.extraSwings = ns.SafeNumber(spec.extraSwings) or 0
+    self.silentFeed  = (spec.silentFeed == true)
+end
+
+function ProcEvent:DescribeFeed()
+    if self.silentFeed or not self:BelongsToLocalPlayer() then
+        return nil
+    end
+    return {
+        feed    = "PROC",
+        text    = (self.spellName or "Proc") .. "!",
+        icon    = self.icon,
+        subText = self.subText,
+    }
+end

@@ -1091,11 +1091,13 @@ local function FeedSecretCooldownToWatcher(spellID, info)
     local fed = false
     if C_Spell and C_Spell.GetSpellCooldownDuration and w.SetCooldownFromDurationObject then
         local okD, durObj = pcall(C_Spell.GetSpellCooldownDuration, spellID)
-        if okD and durObj ~= nil then
+        if okD and (ns.IsSecret(durObj) or durObj ~= nil) then
             fed = pcall(w.SetCooldownFromDurationObject, w, durObj)
         end
     end
-    if not fed and type(info) == "table" and info.startTime ~= nil and info.duration ~= nil then
+    if (not fed) and (not ns.IsSecret(info)) and type(info) == "table"
+        and (ns.IsSecret(info.startTime) or info.startTime ~= nil)
+        and (ns.IsSecret(info.duration) or info.duration ~= nil) then
         fed = pcall(w.SetCooldown, w, info.startTime, info.duration)
     end
     if fed then
@@ -1240,7 +1242,8 @@ local function InspectSpellCooldown(rawSpellID, fromCast)
     if not isSecretTimer then
         local startTime = ns.SafeNumber(info.startTime) or 0
         local duration = ns.SafeNumber(info.duration) or 0
-        local enabled = (info.isEnabled == nil) or (info.isEnabled == true) or (info.isEnabled == 1)
+        local enabled = (not ns.IsSecret(info.isEnabled))
+            and ((info.isEnabled == nil) or (info.isEnabled == true) or (info.isEnabled == 1))
 
         if enabled and (not isGCD) and startTime > 0 and duration >= minCD then
             if not ReconcileSharedCooldownGroup(spellID, spellName, startTime, duration, now, fromCast) then
@@ -1700,6 +1703,11 @@ function CooldownFeed:Init()
     end
     CheckTrackedUsability(true)
     self:ApplyLayout()
+end
+
+function CooldownFeed:OnCombatStart()
+    self:CancelTestTimers()
+    UpdateUpcomingQueue(GetTime())
 end
 
 function CooldownFeed:SetFeatureActive(activeFlag)

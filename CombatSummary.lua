@@ -10,7 +10,7 @@ local SUMMARY_MAX_ROWS   = 12
 local SUMMARY_MAX_PROCS  = 6
 local SUMMARY_MAX_BUFFS  = 6
 local BUFF_SUMMARY_COLOR = ns.BUFF_COLOR
-local COMBEE_BEE_TEX     = "Interface\\AddOns\\Combee\\Media\\CombeeBee128"
+local COMBEE_BEE_TEX     = "Interface\\AddOns\\" .. ADDON .. "\\Media\\CombeeBee128"
 local BEE_SIZE           = 37
 local BEE_MOTE_POOL_SIZE = 12
 local BEE_APPEAR_DUR     = 0.24
@@ -996,6 +996,15 @@ function CombatSummary:OnCombatEnd()
     end
 end
 
+function CombatSummary:OnCombatFinalized(report)
+    if not report or not report.hasLocalActivity or not ns.db then return end
+    local rawProcs = report.mergedProcEntries or report.procEntries or {}
+    local rawBuffs = report.mergedBuffEntries or report.buffEntries or {}
+    local shownProcs = (ns.db.summaryShowProcs ~= false) and rawProcs or {}
+    local shownBuffs = (ns.db.showBuffImpact and ns.db.summaryShowBuffs ~= false) and rawBuffs or {}
+    self:Show(report.entries, report.grandTotal, shownProcs, shownBuffs)
+end
+
 function CombatSummary:Show(entries, grandTotal, procEntries, buffEntries)
     if ns.IsCombatActive() then return end
     if not sumAnchor or not summaryFrame or not ns.db or not ns.IsFeatureActive("combatSummary") then return end
@@ -1058,6 +1067,14 @@ ns.RegisterFeature({
     onInit = function()
         if ns.CombatSummary and ns.CombatSummary.Init then
             ns.CombatSummary:Init()
+        end
+        if ns.CombatController and ns.CombatSummary then
+            ns.CombatController:RegisterModule({
+                key = "combatSummary",
+                featureKey = "combatSummary",
+                order = 30,
+                module = ns.CombatSummary,
+            })
         end
     end,
     onSetActive = function(activeFlag)

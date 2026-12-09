@@ -498,6 +498,25 @@ function DotFeed:FinalizeTotal(key, name, icon, exactTotal, schoolMask)
     EnsureDotUpdating()
 end
 
+function DotFeed:OnCombatEvent(event)
+    if not event or not ns.db or not ns.db.showDotFeed then return end
+    local desc = event:DescribeFeed()
+    if desc and desc.feed == "DOT" then
+        self:RecordTick(desc.key, desc.spellName, desc.icon, desc.amount, desc.school)
+    end
+end
+
+function DotFeed:OnCombatFinalized(report)
+    if not report or not report.hasLocalActivity or not ns.db or not ns.db.showDotFeed then
+        return
+    end
+    for _, entry in ipairs(report.entries or {}) do
+        if entry.isDot then
+            self:FinalizeTotal(entry.name, entry.name, entry.icon, entry.total, entry.school)
+        end
+    end
+end
+
 function DotFeed:SetFeatureActive(activeFlag)
     if not activeFlag then
         self:SetUnlocked(false)
