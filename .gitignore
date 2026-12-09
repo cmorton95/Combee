@@ -1,5 +1,6 @@
-# Agent rules
+# Agent rules & local skills
 GEMINI.md
+.agents/
 
 # OS / filesystem
 .DS_Store
