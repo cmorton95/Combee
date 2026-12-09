@@ -11,6 +11,7 @@ local frame
 local softEnemyFrame
 local petFrame
 local playerCombatFrame
+local targetAuraFrame
 local skipFirstEnteringWorld = false
 local inCombat = false
 local isAutoAttacking = false
@@ -44,6 +45,18 @@ local recentAddedAuraID = nil       -- { id = auraInstanceID, time = GetTime() }
 local recentSelfBuffCast = nil      -- { name = ..., time = GetTime() } for linking secret-name self-buff auras
 local lastReadableHasteAuraTime = 0 -- suppresses HASTE_DELTA false-positives on Bloodlust/Heroism
 local trackedProcInstanceIDs = {}   -- [auraInstanceID] = { name = ..., icon = ... }
+local auraLedger = {
+    player = {},                    -- [auraInstanceID] = { addedAt = t|nil, refreshes = { t1, ... }, removedAt = t|nil }
+    resolvedProcs = {},             -- [procName] = true (prevents double-recording across frame-0 & unlocked reconcile)
+    targetDots = {},                -- [auraInstanceID] = { spell = cleanName, targetKey = tk, castAt = t }
+    pendingTargetDot = nil,         -- { spell = cleanName, targetKey = tk, castAt = t }
+}
+local STACK_CONSUMING_PROCS = {
+    ["Flurry"]           = true,
+    ["Maelstrom Weapon"] = true,
+    ["Tidal Waves"]      = true,
+    ["Serendipity"]      = true,
+}
 local currentFightEnemyName = nil
 local lastCombatStartTime = 0
 local lastCombatEndTime = 0
@@ -594,13 +607,18 @@ local function RecordDotCast(name, icon, meta, phaseLocked)
         end
     end
 
+    local nextTickAt = nil
+    if phaseLocked or not isTrap then
+        nextTickAt = now + period
+    end
+
     byTarget[targetKey] = {
         name = clean,
         icon = icon,
         school = school,
         period = period,
         castAt = now,
-        nextTickAt = isTrap and nil or (now + period),
+        nextTickAt = nextTickAt,
         expiresAt = now + ttl,
         targetName = targetName,
         isTrap = isTrap,
@@ -609,6 +627,9 @@ local function RecordDotCast(name, icon, meta, phaseLocked)
     }
     if school then
         lastDotAuraScanBySchool[school] = 0
+    end
+    if inCombat and not isTrap and not isAoE and not phaseLocked then
+        auraLedger.pendingTargetDot = { spell = clean, targetKey = targetKey, castAt = now }
     end
 end
 
@@ -974,8 +995,9 @@ local function GetPlayerDamageMeterSpells(sessionOverride, sessionIDOverride)
         return nil, false
     end
 
+    local queryType = (not sessionIDOverride) and curType or nil
     return ns.GetNativeSourceSpells(
-        sessionIDOverride and nil or curType,
+        queryType,
         sessionIDOverride,
         playerGUID,
         playerCreatureID
@@ -1255,7 +1277,7 @@ local function FinalizeCombatDots(isRapidRecombatFlush)
         CatchPostCombatProcAuras(lastCombatEndTime > 0 and lastCombatEndTime or GetTime())
     end
     if ns.BuffImpact and ns.BuffImpact.NeedsPostCombatReconcile and ns.BuffImpact:NeedsPostCombatReconcile() then
-        ns.BuffImpact:ReconcilePostCombatAuras(lastCombatEndTime > 0 and lastCombatEndTime or GetTime())
+        ns.BuffImpact:ReconcilePostCombatAuras(lastCombatEndTime > 0 and lastCombatEndTime or GetTime(), auraLedger.player)
     end
     if ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.NeedsGroupPostCombatReconcile and ns.DamageMeter:NeedsGroupPostCombatReconcile() then
         ns.DamageMeter:ReconcileGroupPostCombatAuras(lastCombatEndTime > 0 and lastCombatEndTime or GetTime())
@@ -1657,6 +1679,22 @@ local function RefreshWeaponState()
     end
 end
 
+local function RefreshPetAttackSpeed()
+    if not UnitAttackSpeed or not UnitExists then return end
+    local okPE, hasPet = pcall(UnitExists, "pet")
+    if not okPE or not ns.SafeBool(hasPet) then return end
+    local prevPet = petSpeed
+    local now = GetTime()
+    local okP, pSpd = pcall(UnitAttackSpeed, "pet")
+    local ps = okP and ns.SafeNumber(pSpd)
+    if ps and ps > 0 then
+        petSpeed = ps
+        if prevPet and prevPet > 0 and prevPet ~= ps and nextPetSwing > now then
+            nextPetSwing = now + (nextPetSwing - now) * (ps / prevPet)
+        end
+    end
+end
+
 local function RefreshAttackSpeeds(detectHasteProc)
     local prevMain = mainSpeed
     local prevOff = offSpeed
@@ -1695,16 +1733,7 @@ local function RefreshAttackSpeeds(detectHasteProc)
             end
         end
 
-        if UnitExists then
-            local okPE, hasPet = pcall(UnitExists, "pet")
-            if okPE and ns.SafeBool(hasPet) then
-                local okP, pSpd = pcall(UnitAttackSpeed, "pet")
-                local ps = okP and ns.SafeNumber(pSpd)
-                if ps and ps > 0 then
-                    petSpeed = ps
-                end
-            end
-        end
+        RefreshPetAttackSpeed()
     end
 
     if UnitRangedDamage then
@@ -1921,6 +1950,59 @@ local function AttributePetSwing(now)
         return true
     end
     return false
+end
+
+-- Solo haste-proc fallback (Quick Strikes, Flurry, Frenzy when UnitAttackSpeed lags/secrets in combat):
+-- Picks the closest due swing among MH / OH / Pet if its elapsed fraction is >= 62% of nominal speed.
+local function AttributeSoloHastedSwing(now)
+    if IsGrouped() then return nil, nil, nil end
+    local bestKind = nil
+    local bestRatio = 0.62
+
+    if IsPlayerAutoAttacking() then
+        if lastMHSwing > 0 and mainSpeed and mainSpeed > 0 then
+            local r = (now - lastMHSwing) / mainSpeed
+            if r >= bestRatio then
+                bestRatio = r
+                bestKind = "mh"
+            end
+        end
+        if isDualWielding and offSpeed and offSpeed > 0 and lastOHSwing > 0 then
+            local r = (now - lastOHSwing) / offSpeed
+            if r >= bestRatio then
+                bestRatio = r
+                bestKind = "oh"
+            end
+        end
+    end
+
+    if IsPetAttackingTarget() and lastPetSwing > 0 then
+        local pSpd = petSpeed or 2.0
+        if pSpd > 0 then
+            local r = (now - lastPetSwing) / pSpd
+            if r >= bestRatio then
+                bestRatio = r
+                bestKind = "pet"
+            end
+        end
+    end
+
+    if bestKind == "mh" then
+        lastMHSwing = now
+        nextMH = now + mainSpeed
+        local label = (isDualWielding and ns.db and ns.db.trackOffHand) and "Main Hand" or "Melee"
+        return label, ns.GetMainHandIcon(), "mh_haste"
+    elseif bestKind == "oh" then
+        lastOHSwing = now
+        nextOH = now + offSpeed
+        local label = (ns.db and ns.db.trackOffHand) and "Off Hand" or "Melee"
+        return label, ns.GetOffHandIcon(), "oh_haste"
+    elseif bestKind == "pet" then
+        lastPetSwing = now
+        nextPetSwing = now + (petSpeed or 2.0)
+        return "Pet", ns.GetPetIconSafe(), "pet_haste"
+    end
+    return nil, nil, nil
 end
 
 -- Standing reflect / reactive damage buffs on the player (triggered when enemy hits you)
@@ -2156,6 +2238,15 @@ local function AttributeDamageSource(amount, schoolMask, isMiss)
         return "Pet", ns.GetPetIconSafe(), "pet_swing", false, false
     end
 
+    -- 6e. Solo hasted-swing fallback (catches unannounced +30% haste procs like Quick Strikes / Pet Frenzy)
+    local hasteName, hasteIcon, hasteVia = AttributeSoloHastedSwing(now)
+    if hasteName then
+        if hasteVia == "pet_haste" and ns.db and ns.db.filterPetHits then
+            return nil, nil, "pet_swing_filter", false, true
+        end
+        return hasteName, hasteIcon, hasteVia, false, false
+    end
+
     return nil, nil, "other_player_phys", false, true
 end
 
@@ -2174,9 +2265,9 @@ local function DebugMeleeState(now)
     local dMH = lastMHSwing > 0 and string.format("%.2f", now - nextMH) or "first"
     local dOH = (isDualWielding and offSpeed) and (lastOHSwing > 0 and string.format("%.2f", now - nextOH) or "first") or "none"
     local enemy = ns.GetActiveEnemyUnit() or "none"
-    return string.format("u=%s auto=%s cur6603=%s spd=%.2f/%s dMH=%s dOH=%s petTgt=%s grp=%s",
+    return string.format("u=%s auto=%s cur6603=%s spd=%.2f/%s pSpd=%.2f dMH=%s dOH=%s petTgt=%s grp=%s",
         enemy, tostring(isAutoAttacking), cur6603, mainSpeed or 0, offSpeed and string.format("%.2f", offSpeed) or "-",
-        dMH, dOH, tostring(IsPetAttackingTarget()), tostring(IsGrouped()))
+        petSpeed or 0, dMH, dOH, tostring(IsPetAttackingTarget()), tostring(IsGrouped()))
 end
 
 local function ShouldAcceptCombatUnit(unit)
@@ -2272,7 +2363,7 @@ local function HandleUnitCombat(unitTarget, action, descriptor, amount, schoolMa
             return
         end
 
-        local isPetHit = (srcVia == "pet_ability" or srcVia == "pet_swing" or srcVia == "dm_pet")
+        local isPetHit = (srcVia == "pet_ability" or srcVia == "pet_swing" or srcVia == "pet_haste" or srcVia == "dm_pet")
         if ns.BuffImpact and ns.BuffImpact.RecordCombatEvent then
             ns.BuffImpact:RecordCombatEvent(now, srcName, schoolMask, isCrit, amount, isPetHit)
         end
@@ -2313,7 +2404,7 @@ local function HandleUnitCombat(unitTarget, action, descriptor, amount, schoolMa
         end
 
         local missLabel = MISS_LABELS[act]
-        local isPetMiss = (srcVia == "pet_ability" or srcVia == "pet_swing" or srcVia == "dm_pet")
+        local isPetMiss = (srcVia == "pet_ability" or srcVia == "pet_swing" or srcVia == "pet_haste" or srcVia == "dm_pet")
         if recordMisses then
             ns.BuffImpact:RecordMissEvent(now, srcName, srcIcon, schoolMask, missLabel, isPetMiss)
         end
@@ -2446,7 +2537,8 @@ local function HandleSpellSucceeded(unit, _, spellID)
 
     if isRangedAuto then
         -- Auto Shot & Throw are Physical (1); Wand Shoot can be any magic school so leave nil
-        QueuePendingCast(name, icon, (name == "Shoot") and nil or 1, now)
+        local rangedSchool = (name ~= "Shoot") and 1 or nil
+        QueuePendingCast(name, icon, rangedSchool, now)
         return
     end
 
@@ -2585,6 +2677,74 @@ local function HandleChannelStop(unit)
     end
 end
 
+local function RecordSecretPlayerAuraEvent(instanceID, isRefresh, now)
+    if not instanceID then return end
+    local rec = auraLedger.player[instanceID]
+    if not isRefresh then
+        auraLedger.player[instanceID] = { addedAt = now, refreshes = {}, removedAt = nil }
+        return
+    end
+    if not rec then
+        rec = { addedAt = nil, refreshes = {}, removedAt = nil }
+        auraLedger.player[instanceID] = rec
+    end
+    local refs = rec.refreshes
+    local lastT = refs[#refs] or rec.addedAt or 0
+    if (now - lastT) >= 0.45 and #refs < 40 then
+        refs[#refs + 1] = now
+    end
+end
+
+local function HandleTargetUnitAura(unit, updateInfo)
+    if not inCombat or ns.SafeString(unit) ~= "target" then return end
+    if ns.IsSecret(updateInfo) or type(updateInfo) ~= "table" then return end
+    local now = GetTime()
+
+    local removed = updateInfo.removedAuraInstanceIDs
+    if not ns.IsSecret(removed) and type(removed) == "table" then
+        for _, auraInstanceID in ipairs(removed) do
+            local id = ns.SafeNumber(auraInstanceID)
+            local link = id and auraLedger.targetDots[id]
+            if link then
+                auraLedger.targetDots[id] = nil
+                local byTarget = recentDotCasts[link.spell]
+                local ent = byTarget and byTarget[link.targetKey]
+                if ent and ent.castAt == link.castAt then
+                    byTarget[link.targetKey] = nil
+                    ns.Debug("TARGET_DOT_REMOVED: %s (auraID=%d)", link.spell, id)
+                end
+            end
+        end
+    end
+
+    local pending = auraLedger.pendingTargetDot
+    if pending then
+        if (now - pending.castAt) > 0.25 then
+            auraLedger.pendingTargetDot = nil
+        else
+            local added = updateInfo.addedAuras
+            if not ns.IsSecret(added) and type(added) == "table" then
+                for _, aura in ipairs(added) do
+                    if not ns.IsSecret(aura) and type(aura) == "table" then
+                        local isHarmful = aura.isHarmful
+                        local notHelpful = ns.IsSecret(isHarmful) or (isHarmful ~= false)
+                        local id = notHelpful and ns.SafeNumber(aura.auraInstanceID) or nil
+                        if id then
+                            auraLedger.targetDots[id] = {
+                                spell = pending.spell,
+                                targetKey = pending.targetKey,
+                                castAt = pending.castAt,
+                            }
+                            auraLedger.pendingTargetDot = nil
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function ProcessPlayerAuraEntry(aura, isRefresh, now)
     if ns.IsSecret(aura) or type(aura) ~= "table" then return false end
     if ns.SafeBool(aura.isHarmful) then return false end
@@ -2592,7 +2752,10 @@ local function ProcessPlayerAuraEntry(aura, isRefresh, now)
     local instanceID = ns.SafeNumber(aura.auraInstanceID)
     local name = ns.SafeString(aura.name)
     if not name then
-        -- Secret aura name mid-combat: link just-cast self-buff cooldowns or arm HASTE_DELTA instance linking!
+        -- Secret aura name mid-combat: record exact instanceID timeline + link just-cast self-buff cooldowns!
+        if instanceID then
+            RecordSecretPlayerAuraEvent(instanceID, isRefresh, now)
+        end
         if not isRefresh and instanceID then
             if recentSelfBuffCast and (now - recentSelfBuffCast.time) <= 0.25 then
                 if ns.BuffImpact and ns.BuffImpact.LinkAuraInstance then
@@ -2672,6 +2835,9 @@ local function HandleUnitAura(unit, updateInfo)
             local id = ns.SafeNumber(auraInstanceID)
             if id then
                 trackedProcInstanceIDs[id] = nil
+                if auraLedger.player[id] then
+                    auraLedger.player[id].removedAt = now
+                end
                 if ns.BuffImpact and ns.BuffImpact.OnAuraRemoved then
                     ns.BuffImpact:OnAuraRemoved(id, now)
                 end
@@ -2691,15 +2857,22 @@ local function HandleUnitAura(unit, updateInfo)
         for _, auraInstanceID in ipairs(updated) do
             local id = ns.SafeNumber(auraInstanceID)
             local handled = false
+            local auraWasSecret = false
             if id and C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID then
                 local ok, aura = pcall(C_UnitAuras.GetAuraDataByAuraInstanceID, "player", id)
                 if ok and not ns.IsSecret(aura) and aura then
                     handled = ProcessPlayerAuraEntry(aura, true, now)
+                elseif ok and ns.IsSecret(aura) then
+                    auraWasSecret = true
                 end
             end
-            if not handled and id and trackedProcInstanceIDs[id] then
-                local info = trackedProcInstanceIDs[id]
-                EmitProc(info.name, info.icon, nil, "AURA_ID_REFRESH", id)
+            if not handled and id then
+                if trackedProcInstanceIDs[id] then
+                    local info = trackedProcInstanceIDs[id]
+                    EmitProc(info.name, info.icon, nil, "AURA_ID_REFRESH", id)
+                elseif auraWasSecret then
+                    RecordSecretPlayerAuraEvent(id, true, now)
+                end
             end
         end
     end
@@ -2708,6 +2881,7 @@ end
 CatchPostCombatProcAuras = function(endTime)
     postCombatProcsWereSecret = false
     if not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then return end
+    local startFloor = (lastCombatStartTime > 0) and lastCombatStartTime or endTime
     for i = 1, 40 do
         local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
         if not ok then break end
@@ -2720,20 +2894,47 @@ CatchPostCombatProcAuras = function(endTime)
             postCombatProcsWereSecret = true
         else
             local name = ns.SafeString(aura.name)
-            if name and KNOWN_PROC_AURAS[name] and not combatProcs[name] then
+            if name and KNOWN_PROC_AURAS[name] and not combatProcs[name] and not auraLedger.resolvedProcs[name] then
                 local auraExp = ns.SafeNumber(aura.expirationTime)
                 local auraDur = ns.SafeNumber(aura.duration)
+                local auraInstanceID = ns.SafeNumber(aura.auraInstanceID)
                 local rawTrig = (auraExp and auraDur and auraDur > 0 and auraExp > 0) and (auraExp - auraDur) or nil
-                local startFloor = (lastCombatStartTime > 0) and lastCombatStartTime or endTime
-                local validPostProc = (rawTrig ~= nil and rawTrig >= (startFloor - 0.25) and rawTrig <= (endTime + 0.25))
-                    or (rawTrig == nil and not preCombatPlayerBuffNames[name])
-                if validPostProc then
-                    local clampedTrig = rawTrig and math.max(startFloor, math.min(endTime, rawTrig)) or endTime
-                    local icon = ns.SafeNumber(aura.icon)
-                    combatProcs[name] = { name = name, icon = icon, count = 1 }
-                    if ns.BuffImpact and ns.BuffImpact.RecordProcEvent then
-                        ns.BuffImpact:RecordProcEvent(clampedTrig, name, icon)
+                local ledger = auraInstanceID and auraLedger.player[auraInstanceID] or nil
+
+                local triggers = {}
+                if ledger then
+                    if ledger.addedAt and ledger.addedAt >= (startFloor - 0.15) and ledger.addedAt <= (endTime + 0.15) then
+                        triggers[#triggers + 1] = math.max(startFloor, math.min(endTime, ledger.addedAt))
                     end
+                    if not STACK_CONSUMING_PROCS[name] then
+                        for _, rt in ipairs(ledger.refreshes) do
+                            if rt >= (startFloor - 0.15) and rt <= (endTime + 0.15) then
+                                triggers[#triggers + 1] = math.max(startFloor, math.min(endTime, rt))
+                            end
+                        end
+                    end
+                end
+
+                if rawTrig ~= nil and rawTrig >= (startFloor - 0.25) and rawTrig <= (endTime + 0.25) then
+                    local clampedRaw = math.max(startFloor, math.min(endTime, rawTrig))
+                    if #triggers == 0 or math.abs(clampedRaw - triggers[#triggers]) > 0.45 then
+                        triggers[#triggers + 1] = clampedRaw
+                    end
+                elseif #triggers == 0 and rawTrig == nil and not preCombatPlayerBuffNames[name] then
+                    triggers[#triggers + 1] = endTime
+                end
+
+                if #triggers > 0 then
+                    table.sort(triggers)
+                    local icon = ns.SafeNumber(aura.icon)
+                    auraLedger.resolvedProcs[name] = true
+                    combatProcs[name] = { name = name, icon = icon, count = #triggers }
+                    if ns.BuffImpact and ns.BuffImpact.RecordProcEvent then
+                        for _, trigT in ipairs(triggers) do
+                            ns.BuffImpact:RecordProcEvent(trigT, name, icon)
+                        end
+                    end
+                    ns.Debug("POST_PROC_LEDGER: %s x%d (id=%s)", name, #triggers, tostring(auraInstanceID))
                 end
             end
         end
@@ -2821,8 +3022,12 @@ local function BeginCombatSession(now)
     end
     if not continuingEncounter then
         wipe(combatProcs)
+        wipe(auraLedger.player)
+        wipe(auraLedger.resolvedProcs)
         lastSummarySignature = nil
     end
+    wipe(auraLedger.targetDots)
+    auraLedger.pendingTargetDot = nil
     wipe(trackedProcInstanceIDs)
     recentAddedAuraID = nil
     recentSelfBuffCast = nil
@@ -2904,8 +3109,13 @@ local function RegisterTrackerEvents()
     SafeRegister(frame, "PLAYER_TALENT_UPDATE")
 
     if softEnemyFrame then SafeRegisterUnit(softEnemyFrame, "UNIT_COMBAT", "softenemy") end
-    if petFrame then SafeRegisterUnit(petFrame, "UNIT_SPELLCAST_SUCCEEDED", "pet") end
+    if petFrame then
+        SafeRegisterUnit(petFrame, "UNIT_SPELLCAST_SUCCEEDED", "pet")
+        SafeRegisterUnit(petFrame, "UNIT_ATTACK_SPEED", "pet")
+        SafeRegisterUnit(petFrame, "UNIT_PET", "player")
+    end
     if playerCombatFrame then SafeRegisterUnit(playerCombatFrame, "UNIT_COMBAT", "player") end
+    if targetAuraFrame then SafeRegisterUnit(targetAuraFrame, "UNIT_AURA", "target") end
 end
 
 local function UnregisterTrackerEvents()
@@ -2921,6 +3131,7 @@ local function UnregisterTrackerEvents()
     if softEnemyFrame then softEnemyFrame:UnregisterAllEvents() end
     if petFrame then petFrame:UnregisterAllEvents() end
     if playerCombatFrame then playerCombatFrame:UnregisterAllEvents() end
+    if targetAuraFrame then targetAuraFrame:UnregisterAllEvents() end
 
     inCombat = false
     isAutoAttacking = false
@@ -2937,6 +3148,10 @@ local function UnregisterTrackerEvents()
     wipe(recentDotCasts)
     wipe(lastDotAuraScanBySchool)
     wipe(trackedProcInstanceIDs)
+    wipe(auraLedger.player)
+    wipe(auraLedger.resolvedProcs)
+    wipe(auraLedger.targetDots)
+    auraLedger.pendingTargetDot = nil
     wipe(dmTotals)
     wipe(combatProcs)
 end
@@ -2987,10 +3202,16 @@ function Tracker:Init()
         end
     end)
 
-    -- Dedicated pet listener so pet offensive casts can be tagged or filtered cleanly
+    -- Dedicated pet listener so pet offensive casts & attack speed changes are tracked cleanly
     petFrame = CreateFrame("Frame")
-    petFrame:SetScript("OnEvent", function(_, _, unit, _, spellID)
-        if ns.SafeString(unit) == "pet" then
+    petFrame:SetScript("OnEvent", function(_, event, unit, _, spellID)
+        if event == "UNIT_ATTACK_SPEED" then
+            if ns.SafeString(unit) == "pet" then
+                RefreshPetAttackSpeed()
+            end
+        elseif event == "UNIT_PET" then
+            RefreshPetAttackSpeed()
+        elseif event == "UNIT_SPELLCAST_SUCCEEDED" and ns.SafeString(unit) == "pet" then
             lastPetCastTime = GetTime()
             local sid = ns.SafeNumber(spellID)
             local pName = sid and ns.GetSpellInfoSafe(sid) or nil
@@ -3020,6 +3241,12 @@ function Tracker:Init()
         end
     end)
 
+    -- Dedicated target aura listener for early DoT-removal cleanup via auraInstanceID
+    targetAuraFrame = CreateFrame("Frame")
+    targetAuraFrame:SetScript("OnEvent", function(_, _, unit, updateInfo)
+        HandleTargetUnitAura(unit, updateInfo)
+    end)
+
     frame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4, a5)
         if event == "PLAYER_ENTERING_WORLD" then
             if skipFirstEnteringWorld then
@@ -3034,6 +3261,10 @@ function Tracker:Init()
             RefreshKnownReactiveSpells()
         elseif event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_SOFT_ENEMY_CHANGED" then
             wipe(lastDotAuraScanBySchool)
+            if event == "PLAYER_TARGET_CHANGED" then
+                wipe(auraLedger.targetDots)
+                auraLedger.pendingTargetDot = nil
+            end
             if inCombat then
                 CaptureActiveEnemyName()
             end
@@ -3061,7 +3292,7 @@ function Tracker:Init()
             end
             CatchPostCombatProcAuras(endNow)
             if ns.BuffImpact and ns.BuffImpact.OnCombatEnd then
-                ns.BuffImpact:OnCombatEnd(endNow)
+                ns.BuffImpact:OnCombatEnd(endNow, auraLedger.player)
             end
             if ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.OnCombatEnd then
                 ns.DamageMeter:OnCombatEnd(endNow)
@@ -3087,6 +3318,8 @@ function Tracker:Init()
             end
             wipe(recentProcs)
             wipe(pendingCasts)
+            wipe(auraLedger.targetDots)
+            auraLedger.pendingTargetDot = nil
         elseif event == "PLAYER_ENTER_COMBAT" then
             isAutoAttacking = true
             local now = GetTime()

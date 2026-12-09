@@ -11,6 +11,7 @@
 Core.lua
 Feed.lua
 DotFeed.lua
+CooldownFeed.lua
 CombatSummary.lua
 BuffImpact.lua
 Timeline.lua

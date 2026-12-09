@@ -35,6 +35,13 @@ ns.TIMELINE_THRESHOLD_OPTIONS = {
     { value = "ALL",          label = "No threshold" },
 }
 
+ns.COOLDOWN_SOURCE_OPTIONS = {
+    { value = "AUTO",          label = "Cooldown Mgr (or All)" },
+    { value = "CDM_ALL",       label = "Cooldown Mgr: All" },
+    { value = "CDM_ESSENTIAL", label = "Cooldown Mgr: Essential" },
+    { value = "ALL",           label = "All Cast Abilities" },
+}
+
 ns.THEMES = {
     DARK = {
         key        = "DARK",
@@ -50,6 +57,8 @@ ns.THEMES = {
         accentHex  = "|cff2ed6c5",
         line       = { 0.23, 0.27, 0.33, 1.00 },
         text       = { 0.92, 0.94, 0.96, 1.00 },
+        label      = { 0.92, 0.94, 0.96, 1.00 },
+        heading    = { 0.18, 0.84, 0.77, 1.00 },
         btnText    = { 0.92, 0.94, 0.96, 1.00 },
         dim        = { 0.62, 0.66, 0.72, 1.00 },
         track      = { 0.18, 0.22, 0.27, 1.00 },
@@ -58,19 +67,21 @@ ns.THEMES = {
         key        = "BLIZZARD",
         label      = "Blizzard",
         isBlizzard = true,
-        bg         = { 0.07, 0.06, 0.05, 0.95 },
-        card       = { 0.09, 0.08, 0.07, 0.88 },
-        plotBg     = { 0.05, 0.05, 0.06, 0.92 },
-        menu       = { 0.08, 0.07, 0.06, 0.97 },
-        btn        = { 0.44, 0.09, 0.09, 1.00 },
-        btnHov     = { 0.58, 0.14, 0.14, 1.00 },
+        bg         = { 0.10, 0.08, 0.07, 0.88 },
+        card       = { 0.08, 0.06, 0.05, 0.54 },
+        plotBg     = { 0.06, 0.05, 0.04, 0.82 },
+        menu       = { 0.09, 0.07, 0.06, 0.96 },
+        btn        = { 0.50, 0.08, 0.08, 1.00 },
+        btnHov     = { 0.66, 0.12, 0.12, 1.00 },
         accent     = { 1.00, 0.82, 0.00, 1.00 },
         accentHex  = "|cffffd100",
-        line       = { 0.62, 0.50, 0.24, 0.95 },
-        text       = { 0.96, 0.94, 0.88, 1.00 },
-        btnText    = { 1.00, 0.82, 0.00, 1.00 },
-        dim        = { 0.76, 0.71, 0.62, 1.00 },
-        track      = { 0.22, 0.18, 0.12, 1.00 },
+        line       = { 0.44, 0.35, 0.24, 0.88 },
+        text       = { 0.95, 0.92, 0.86, 1.00 },
+        label      = { 1.00, 0.82, 0.00, 1.00 },
+        heading    = { 0.96, 0.94, 0.89, 1.00 },
+        btnText    = { 1.00, 0.94, 0.78, 1.00 },
+        dim        = { 0.72, 0.66, 0.57, 1.00 },
+        track      = { 0.13, 0.11, 0.09, 0.96 },
     },
 }
 
@@ -79,49 +90,203 @@ function ns.GetTheme()
     return ns.THEMES[key] or ns.THEMES.DARK
 end
 
+--------------------------------------------------------------------------------
+-- Native Blizzard (Dragonflight / Forever 16001) Atlas & NineSlice Skinning
+--------------------------------------------------------------------------------
+local atlasProbeCache = {}
+
+function ns.HasAtlas(name)
+    if type(name) ~= "string" or name == "" then return false end
+    local cached = atlasProbeCache[name]
+    if cached ~= nil then return cached end
+    local ok = false
+    if C_Texture and C_Texture.GetAtlasInfo then
+        local callOk, info = pcall(C_Texture.GetAtlasInfo, name)
+        ok = callOk and info ~= nil
+    end
+    atlasProbeCache[name] = ok
+    return ok
+end
+
+function ns.TrySetAtlas(tex, candidates, useAtlasSize)
+    if not tex or not tex.SetAtlas then return false, nil end
+    if type(candidates) == "string" then
+        if ns.HasAtlas(candidates) then
+            local ok = pcall(tex.SetAtlas, tex, candidates, useAtlasSize == true)
+            if ok then return true, candidates end
+        end
+        return false, nil
+    end
+    for i = 1, #(candidates or {}) do
+        local name = candidates[i]
+        if ns.HasAtlas(name) then
+            local ok = pcall(tex.SetAtlas, tex, name, useAtlasSize == true)
+            if ok then return true, name end
+        end
+    end
+    return false, nil
+end
+
+local function ApplySliceMargins(tex, l, t, r, b)
+    if not tex or not tex.SetTextureSliceMargins then return end
+    pcall(tex.SetTextureSliceMargins, tex, l, t, r, b)
+    if tex.SetTextureSliceMode and Enum and Enum.UITextureSliceMode and Enum.UITextureSliceMode.Stretched then
+        pcall(tex.SetTextureSliceMode, tex, Enum.UITextureSliceMode.Stretched)
+    end
+end
+
+local function ApplyVerticalGrad(tex, r1, g1, b1, a1, r2, g2, b2, a2)
+    tex:SetColorTexture(1, 1, 1, 1)
+    if tex.SetGradient and CreateColor then
+        pcall(tex.SetGradient, tex, "VERTICAL", CreateColor(r2, g2, b2, a2), CreateColor(r1, g1, b1, a1))
+    else
+        tex:SetColorTexture((r1 + r2) * 0.5, (g1 + g2) * 0.5, (b1 + b2) * 0.5, (a1 + a2) * 0.5)
+    end
+end
+
+local function UpdateNineSliceShortEdges(nsFrame)
+    if not nsFrame then return end
+    local h = nsFrame:GetHeight() or 0
+    -- Prevent Dialog NineSlice LeftEdge/RightEdge from inverting & poking past corners on very short frames
+    local hideVertEdges = (h > 0 and h < 42)
+    if nsFrame.LeftEdge then nsFrame.LeftEdge:SetShown(not hideVertEdges) end
+    if nsFrame.RightEdge then nsFrame.RightEdge:SetShown(not hideVertEdges) end
+end
+
+local function TryApplyNineSlice(frame, layouts)
+    if not NineSliceUtil or not NineSliceUtil.ApplyLayoutByName or not NineSliceLayouts then
+        return false
+    end
+    if not frame._blizzNS then
+        local nsFrame = CreateFrame("Frame", nil, frame)
+        nsFrame:SetAllPoints(frame)
+        nsFrame:EnableMouse(false)
+        nsFrame:SetFrameLevel(frame:GetFrameLevel())
+        nsFrame:SetScript("OnSizeChanged", UpdateNineSliceShortEdges)
+        frame._blizzNS = nsFrame
+    end
+    local nsFrame = frame._blizzNS
+    nsFrame:SetFrameLevel(frame:GetFrameLevel())
+    for i = 1, #layouts do
+        local layoutName = layouts[i]
+        if NineSliceLayouts[layoutName] then
+            if frame._blizzNSLayout ~= layoutName then
+                local ok = pcall(NineSliceUtil.ApplyLayoutByName, nsFrame, layoutName)
+                if ok then
+                    frame._blizzNSLayout = layoutName
+                end
+            end
+            if frame._blizzNSLayout == layoutName then
+                nsFrame:Show()
+                UpdateNineSliceShortEdges(nsFrame)
+                return true
+            end
+        end
+    end
+    nsFrame:Hide()
+    return false
+end
+
+local function EnsureBlizzBackdropLayer(frame, kind)
+    if not frame._blizzBg then
+        local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -6)
+        frame._blizzBg = bg
+    end
+    if kind == "window" and not frame._blizzHeaderGrad then
+        local hg = frame:CreateTexture(nil, "BACKGROUND", nil, -5)
+        hg:SetPoint("TOPLEFT", frame, "TOPLEFT", 4, -4)
+        hg:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -4, -4)
+        hg:SetHeight(48)
+        frame._blizzHeaderGrad = hg
+    end
+    if (kind == "card" or kind == "plot") and not frame._blizzInnerShine then
+        local sh = frame:CreateTexture(nil, "BORDER", nil, 1)
+        sh:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+        sh:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+        sh:SetHeight(1)
+        frame._blizzInnerShine = sh
+    end
+end
+
 function ns.ApplyChrome(frame, kind)
     if not frame or not frame.SetBackdrop then return end
     local th = ns.GetTheme()
     if th.isBlizzard then
-        if kind == "window" then
-            frame:SetBackdrop({
-                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-                tile = true, tileSize = 32, edgeSize = 20,
-                insets = { left = 5, right = 5, top = 5, bottom = 5 },
-            })
-            frame:SetBackdropColor(1, 1, 1, 0.96)
-            frame:SetBackdropBorderColor(1, 1, 1, 1)
+        EnsureBlizzBackdropLayer(frame, kind)
+        if kind == "window" or kind == "meter" then
+            local layouts = { "Dialog", "SimplePanelTemplate" }
+            local hasNS = TryApplyNineSlice(frame, layouts)
+            local bgCol = th.bg
+            local inset = hasNS and 4 or 1
+            frame._blizzBg:ClearAllPoints()
+            frame._blizzBg:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            frame._blizzBg:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset)
+            ApplyVerticalGrad(
+                frame._blizzBg,
+                bgCol[1] + 0.03, bgCol[2] + 0.025, bgCol[3] + 0.02, bgCol[4],
+                math.max(0, bgCol[1] - 0.03), math.max(0, bgCol[2] - 0.025), math.max(0, bgCol[3] - 0.02), bgCol[4]
+            )
+            frame._blizzBg:Show()
+            if frame._blizzHeaderGrad then
+                ApplyVerticalGrad(frame._blizzHeaderGrad, 0.24, 0.19, 0.13, 0.34, 0.08, 0.06, 0.05, 0.0)
+                frame._blizzHeaderGrad:Show()
+            end
+            if hasNS then
+                frame:SetBackdrop(nil)
+            else
+                frame:SetBackdrop({
+                    bgFile = "Interface\\Buttons\\WHITE8x8",
+                    edgeFile = "Interface\\Buttons\\WHITE8x8",
+                    tile = false, edgeSize = 1,
+                    insets = { left = 1, right = 1, top = 1, bottom = 1 },
+                })
+                frame:SetBackdropColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
+                frame:SetBackdropBorderColor(th.line[1], th.line[2], th.line[3], 0.95)
+            end
         elseif kind == "menu" then
+            if frame._blizzNS then frame._blizzNS:Hide() end
+            if frame._blizzHeaderGrad then frame._blizzHeaderGrad:Hide() end
+            local bgCol = th.menu
+            frame._blizzBg:ClearAllPoints()
+            frame._blizzBg:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+            frame._blizzBg:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+            ApplyVerticalGrad(
+                frame._blizzBg,
+                bgCol[1] + 0.03, bgCol[2] + 0.025, bgCol[3] + 0.02, bgCol[4],
+                math.max(0, bgCol[1] - 0.02), math.max(0, bgCol[2] - 0.02), math.max(0, bgCol[3] - 0.015), bgCol[4]
+            )
+            frame._blizzBg:Show()
             frame:SetBackdrop({
-                bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-                tile = true, tileSize = 16, edgeSize = 14,
-                insets = { left = 3, right = 3, top = 3, bottom = 3 },
+                bgFile = "Interface\\Buttons\\WHITE8x8",
+                edgeFile = "Interface\\Buttons\\WHITE8x8",
+                tile = false, edgeSize = 1,
+                insets = { left = 1, right = 1, top = 1, bottom = 1 },
             })
-            frame:SetBackdropColor(th.menu[1], th.menu[2], th.menu[3], th.menu[4])
-            frame:SetBackdropBorderColor(th.accent[1], th.accent[2], th.accent[3], 0.95)
-        elseif kind == "meter" then
-            frame:SetBackdrop({
-                bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-                tile = true, tileSize = 16, edgeSize = 12,
-                insets = { left = 3, right = 3, top = 3, bottom = 3 },
-            })
-            frame:SetBackdropColor(th.bg[1], th.bg[2], th.bg[3], th.bg[4])
-            frame:SetBackdropBorderColor(th.line[1], th.line[2], th.line[3], 0.95)
-        else -- "card" / "plot"
-            frame:SetBackdrop({
-                bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-                tile = true, tileSize = 16, edgeSize = 12,
-                insets = { left = 3, right = 3, top = 3, bottom = 3 },
-            })
+            frame:SetBackdropColor(0, 0, 0, 0)
+            frame:SetBackdropBorderColor(0.58, 0.46, 0.30, 0.96)
+        else -- "card" / "plot": sleek recessed Options-style translucent panel with thin antique bronze hairline
+            if frame._blizzNS then frame._blizzNS:Hide() end
+            if frame._blizzBg then frame._blizzBg:Hide() end
+            if frame._blizzHeaderGrad then frame._blizzHeaderGrad:Hide() end
             local bg = (kind == "plot") and th.plotBg or th.card
+            frame:SetBackdrop({
+                bgFile = "Interface\\Buttons\\WHITE8x8",
+                edgeFile = "Interface\\Buttons\\WHITE8x8",
+                tile = false, edgeSize = 1,
+                insets = { left = 1, right = 1, top = 1, bottom = 1 },
+            })
             frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4])
-            frame:SetBackdropBorderColor(th.line[1], th.line[2], th.line[3], 0.85)
+            frame:SetBackdropBorderColor(th.line[1], th.line[2], th.line[3], 0.72)
+            if frame._blizzInnerShine then
+                frame._blizzInnerShine:SetColorTexture(0.64, 0.52, 0.34, 0.18)
+                frame._blizzInnerShine:Show()
+            end
         end
     else
+        if frame._blizzNS then frame._blizzNS:Hide() end
+        if frame._blizzBg then frame._blizzBg:Hide() end
+        if frame._blizzHeaderGrad then frame._blizzHeaderGrad:Hide() end
+        if frame._blizzInnerShine then frame._blizzInnerShine:Hide() end
         frame:SetBackdrop({
             bgFile = "Interface\\Buttons\\WHITE8x8",
             edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -136,6 +301,277 @@ function ns.ApplyChrome(frame, kind)
         frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4])
         frame:SetBackdropBorderColor(edge[1], edge[2], edge[3], edge[4])
     end
+end
+
+local function ResolveBlizzButtonAtlases(skin, kind)
+    skin.kind = kind or "red"
+    skin.upAtlas = nil
+    skin.hovAtlas = nil
+    skin.pressAtlas = nil
+
+    if skin.kind == "red" then
+        skin.upAtlas = ns.HasAtlas("128-RedButton-Up") and "128-RedButton-Up"
+            or (ns.HasAtlas("128-RedButton") and "128-RedButton" or nil)
+        skin.hovAtlas = ns.HasAtlas("128-RedButton-Highlight") and "128-RedButton-Highlight" or nil
+        skin.pressAtlas = ns.HasAtlas("128-RedButton-Pressed") and "128-RedButton-Pressed" or nil
+    elseif skin.kind == "redSquare" then
+        skin.upAtlas = ns.HasAtlas("RedButton-Empty") and "RedButton-Empty"
+            or (ns.HasAtlas("128-RedButton-Empty") and "128-RedButton-Empty")
+            or (ns.HasAtlas("RedButton-Blank") and "RedButton-Blank")
+            or (ns.HasAtlas("128-RedButton-Blank") and "128-RedButton-Blank")
+            or (ns.HasAtlas("128-RedButton-Up") and "128-RedButton-Up")
+            or (ns.HasAtlas("128-RedButton") and "128-RedButton" or nil)
+        skin.hovAtlas = ns.HasAtlas("RedButton-Empty-Highlight") and "RedButton-Empty-Highlight"
+            or (ns.HasAtlas("128-RedButton-Empty-Highlight") and "128-RedButton-Empty-Highlight")
+            or (ns.HasAtlas("128-RedButton-Highlight") and "128-RedButton-Highlight" or nil)
+        skin.pressAtlas = ns.HasAtlas("RedButton-Empty-Pressed") and "RedButton-Empty-Pressed"
+            or (ns.HasAtlas("128-RedButton-Empty-Pressed") and "128-RedButton-Empty-Pressed")
+            or (ns.HasAtlas("128-RedButton-Pressed") and "128-RedButton-Pressed" or nil)
+    elseif skin.kind == "folder" then
+        skin.customTex = nil
+        local downCandidates = {
+            "128-RedButton-DownArrow",
+            "RedButton-DownArrow",
+            "128-RedButton-ArrowDown",
+            "RedButton-ArrowDown",
+            "128-RedButton-Dropdown",
+            "RedButton-Dropdown",
+            "128-RedButton-Menu",
+            "RedButton-Menu",
+            "128-RedButton-MiniCondense",
+            "RedButton-MiniCondense",
+        }
+        for i = 1, #downCandidates do
+            local name = downCandidates[i]
+            if ns.HasAtlas(name) then
+                skin.upAtlas = name
+                skin.hovAtlas = ns.HasAtlas(name .. "-Highlight") and (name .. "-Highlight") or nil
+                skin.pressAtlas = ns.HasAtlas(name .. "-Pressed") and (name .. "-Pressed") or nil
+                break
+            end
+        end
+        if not skin.upAtlas then
+            skin.customTex = "Interface\\AddOns\\Combee\\Media\\CombeeFolderBtn"
+            skin.hovAtlas = ns.HasAtlas("128-RedButton-Condense-Highlight") and "128-RedButton-Condense-Highlight"
+                or (ns.HasAtlas("RedButton-Condense-Highlight") and "RedButton-Condense-Highlight" or nil)
+        end
+    elseif skin.kind == "refresh" then
+        skin.customTex = nil
+        skin.upAtlas = ns.HasAtlas("128-RedButton-Refresh") and "128-RedButton-Refresh"
+            or (ns.HasAtlas("RedButton-Refresh") and "RedButton-Refresh" or nil)
+        skin.hovAtlas = ns.HasAtlas("128-RedButton-Refresh-Highlight") and "128-RedButton-Refresh-Highlight"
+            or (ns.HasAtlas("RedButton-Refresh-Highlight") and "RedButton-Refresh-Highlight" or nil)
+        skin.pressAtlas = ns.HasAtlas("128-RedButton-Refresh-Pressed") and "128-RedButton-Refresh-Pressed"
+            or (ns.HasAtlas("RedButton-Refresh-Pressed") and "RedButton-Refresh-Pressed" or nil)
+        if not skin.upAtlas then
+            ResolveBlizzButtonAtlases(skin, "redSquare")
+            return
+        end
+    elseif skin.kind == "close" then
+        skin.customTex = nil
+        skin.upAtlas = ns.HasAtlas("128-RedButton-Exit") and "128-RedButton-Exit"
+            or (ns.HasAtlas("RedButton-Exit") and "RedButton-Exit" or nil)
+        skin.hovAtlas = ns.HasAtlas("128-RedButton-Exit-Highlight") and "128-RedButton-Exit-Highlight"
+            or (ns.HasAtlas("RedButton-Exit-Highlight") and "RedButton-Exit-Highlight" or nil)
+        skin.pressAtlas = ns.HasAtlas("128-RedButton-Exit-Pressed") and "128-RedButton-Exit-Pressed"
+            or (ns.HasAtlas("RedButton-Exit-Pressed") and "RedButton-Exit-Pressed" or nil)
+    elseif skin.kind == "condense" then
+        skin.customTex = nil
+        skin.upAtlas = ns.HasAtlas("128-RedButton-Condense") and "128-RedButton-Condense"
+            or (ns.HasAtlas("RedButton-Condense") and "RedButton-Condense" or nil)
+        skin.hovAtlas = ns.HasAtlas("128-RedButton-Condense-Highlight") and "128-RedButton-Condense-Highlight"
+            or (ns.HasAtlas("RedButton-Condense-Highlight") and "RedButton-Condense-Highlight" or nil)
+        skin.pressAtlas = ns.HasAtlas("128-RedButton-Condense-Pressed") and "128-RedButton-Condense-Pressed"
+            or (ns.HasAtlas("RedButton-Condense-Pressed") and "RedButton-Condense-Pressed" or nil)
+    elseif skin.kind == "expand" then
+        skin.customTex = nil
+        skin.upAtlas = ns.HasAtlas("128-RedButton-Expand") and "128-RedButton-Expand"
+            or (ns.HasAtlas("RedButton-Expand") and "RedButton-Expand" or nil)
+        skin.hovAtlas = ns.HasAtlas("128-RedButton-Expand-Highlight") and "128-RedButton-Expand-Highlight"
+            or (ns.HasAtlas("RedButton-Expand-Highlight") and "RedButton-Expand-Highlight" or nil)
+        skin.pressAtlas = ns.HasAtlas("128-RedButton-Expand-Pressed") and "128-RedButton-Expand-Pressed"
+            or (ns.HasAtlas("RedButton-Expand-Pressed") and "RedButton-Expand-Pressed" or nil)
+    elseif skin.kind == "control" then
+        -- Use clean custom metallic bevel (avoid common-dropdown-b-button's baked-in sideways arrow)
+        skin.upAtlas = nil
+        skin.hovAtlas = nil
+    end
+
+    if skin.hl then
+        if skin.hovAtlas then
+            ns.TrySetAtlas(skin.hl, skin.hovAtlas, false)
+        else
+            skin.hl:Hide()
+        end
+    end
+end
+
+-- Native-look Blizzard beveled red button / close / condense / expand / metallic control skins
+function ns.EnsureBlizzButtonSkin(btn, kind)
+    if not btn then return nil end
+    if btn._blizzSkin then
+        if kind and btn._blizzSkin.kind ~= kind then
+            ResolveBlizzButtonAtlases(btn._blizzSkin, kind)
+        end
+        return btn._blizzSkin
+    end
+    local skin = { kind = kind or "red" }
+
+    local tex = btn:CreateTexture(nil, "BACKGROUND", nil, 1)
+    tex:SetAllPoints(btn)
+    tex:Hide()
+    skin.tex = tex
+
+    local shine = btn:CreateTexture(nil, "BORDER", nil, 1)
+    shine:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
+    shine:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
+    shine:SetHeight(1)
+    shine:Hide()
+    skin.shine = shine
+
+    local innerRim = ns.UI.Border(btn, { 0.74, 0.62, 0.42 }, 0)
+    skin.innerRim = innerRim
+
+    ResolveBlizzButtonAtlases(skin, kind or "red")
+
+    if skin.hovAtlas and (skin.kind == "red" or skin.kind == "redSquare" or skin.kind == "folder" or skin.kind == "refresh" or skin.kind == "close" or skin.kind == "condense" or skin.kind == "expand") then
+        local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints(btn)
+        if skin.kind == "red" or (skin.kind == "redSquare" and skin.upAtlas and skin.upAtlas:find("128-RedButton", 1, true)) then
+            local bw = btn:GetWidth() or 24
+            local bh = btn:GetHeight() or 24
+            local ml = math.max(4, math.min(12, math.floor(bw * 0.34)))
+            local mt = math.max(4, math.min(8, math.floor(bh * 0.34)))
+            ApplySliceMargins(hl, ml, mt, ml, mt)
+        end
+        ns.TrySetAtlas(hl, skin.hovAtlas, false)
+        hl:SetBlendMode("ADD")
+        hl:SetAlpha(0.55)
+        hl:Hide()
+        skin.hl = hl
+    end
+
+    btn._blizzSkin = skin
+    return skin
+end
+
+function ns.PaintBlizzButtonSkin(btn, state, isSelected)
+    local skin = btn and btn._blizzSkin
+    if not skin then return false end
+    local th = ns.GetTheme()
+    if not th.isBlizzard then
+        skin.tex:Hide()
+        skin.shine:Hide()
+        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
+        if skin.hl then skin.hl:Hide() end
+        return false
+    end
+
+    local kind = skin.kind
+    local hovered = (state == "hover")
+    local pressed = (state == "pressed")
+    local isGlyphRed = (kind == "close" or kind == "condense" or kind == "expand" or kind == "refresh" or kind == "folder")
+
+    if kind == "folder" and skin.customTex and not skin.upAtlas then
+        skin.tex:ClearAllPoints()
+        local pad = pressed and 1 or 0
+        skin.tex:SetPoint("TOPLEFT", btn, "TOPLEFT", pad, -pad)
+        skin.tex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -pad, pad)
+        skin.tex:SetTexture(skin.customTex)
+        skin.tex:SetTexCoord(0, 1, 0, 1)
+        if pressed then
+            skin.tex:SetVertexColor(0.82, 0.80, 0.78, 1)
+        elseif hovered then
+            skin.tex:SetVertexColor(1.18, 1.15, 1.10, 1)
+        else
+            skin.tex:SetVertexColor(1, 1, 1, 1)
+        end
+        skin.tex:Show()
+        skin.shine:Hide()
+        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
+        if skin.hl then skin.hl:SetShown(skin.hovAtlas ~= nil) end
+        return true, true
+    elseif isGlyphRed and skin.upAtlas then
+        local atlas = (pressed and skin.pressAtlas) or skin.upAtlas
+        skin.tex:ClearAllPoints()
+        -- RedButton-Refresh has ~1px extra outer atlas padding compared to RedButton-Condense/Expand
+        if skin.upAtlas == "RedButton-Refresh" then
+            skin.tex:SetPoint("TOPLEFT", btn, "TOPLEFT", -1, 1)
+            skin.tex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 1, -1)
+        else
+            skin.tex:SetAllPoints(btn)
+        end
+        ns.TrySetAtlas(skin.tex, atlas, false)
+        skin.tex:SetVertexColor(hovered and 1.15 or 1, hovered and 1.15 or 1, hovered and 1.15 or 1, 1)
+        skin.tex:Show()
+        skin.shine:Hide()
+        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
+        if skin.hl then skin.hl:SetShown(skin.hovAtlas ~= nil) end
+        return true, true -- baked glyph present: caller can hide fallback label/icon
+    elseif (kind == "red" or kind == "redSquare") and skin.upAtlas then
+        local atlas = ((pressed or isSelected) and skin.pressAtlas) or skin.upAtlas
+        ns.TrySetAtlas(skin.tex, atlas, false)
+        if kind == "red" or (atlas and atlas:find("128-RedButton", 1, true)) then
+            local bw = btn:GetWidth() or 24
+            local bh = btn:GetHeight() or 24
+            local ml = math.max(4, math.min(12, math.floor(bw * 0.34)))
+            local mt = math.max(4, math.min(8, math.floor(bh * 0.34)))
+            ApplySliceMargins(skin.tex, ml, mt, ml, mt)
+            if skin.hl then ApplySliceMargins(skin.hl, ml, mt, ml, mt) end
+        end
+        if isSelected then
+            skin.tex:SetVertexColor(1.22, 1.06, 0.96, 1)
+        elseif hovered then
+            skin.tex:SetVertexColor(1.16, 1.10, 1.05, 1)
+        else
+            skin.tex:SetVertexColor(1, 1, 1, 1)
+        end
+        skin.tex:Show()
+        skin.shine:Hide()
+        ns.UI.SetEdgesColor(skin.innerRim, isSelected and th.accent or th.line, isSelected and 0.90 or 0)
+        if skin.hl then skin.hl:SetShown(skin.hovAtlas ~= nil) end
+        return true, false
+    elseif kind == "control" and skin.upAtlas then
+        ns.TrySetAtlas(skin.tex, (hovered and skin.hovAtlas) or skin.upAtlas, false)
+        ApplySliceMargins(skin.tex, 10, 6, 10, 6)
+        skin.tex:SetVertexColor(hovered and 1.15 or 1, hovered and 1.12 or 1, hovered and 1.08 or 1, 1)
+        skin.tex:Show()
+        skin.shine:Hide()
+        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
+        return true
+    end
+
+    -- Crisp multi-layer Dragonflight metallic bevel fallback (if atlas absent)
+    if kind == "red" or kind == "redSquare" or isGlyphRed then
+        if pressed then
+            ApplyVerticalGrad(skin.tex, 0.34, 0.05, 0.05, 1, 0.52, 0.09, 0.08, 1)
+        elseif isSelected then
+            ApplyVerticalGrad(skin.tex, 0.72, 0.16, 0.12, 1, 0.44, 0.06, 0.05, 1)
+        elseif hovered then
+            ApplyVerticalGrad(skin.tex, 0.68, 0.14, 0.12, 1, 0.42, 0.06, 0.05, 1)
+        else
+            ApplyVerticalGrad(skin.tex, 0.56, 0.10, 0.09, 1, 0.34, 0.04, 0.04, 1)
+        end
+        skin.tex:Show()
+        skin.shine:SetColorTexture(1.00, 0.62, 0.48, hovered and 0.38 or 0.24)
+        skin.shine:Show()
+        local rimCol = (hovered or isSelected) and { 0.92, 0.76, 0.32 } or { 0.60, 0.49, 0.33 }
+        ns.UI.SetEdgesColor(skin.innerRim, rimCol, 0.96)
+        return (not isGlyphRed), false -- keep fallback text/glyph visible if no Exit/Condense/Expand/Refresh atlas
+    elseif kind == "control" then
+        if hovered then
+            ApplyVerticalGrad(skin.tex, 0.24, 0.21, 0.18, 0.98, 0.15, 0.13, 0.11, 0.98)
+        else
+            ApplyVerticalGrad(skin.tex, 0.18, 0.16, 0.14, 0.96, 0.11, 0.10, 0.09, 0.96)
+        end
+        skin.tex:Show()
+        skin.shine:SetColorTexture(0.75, 0.68, 0.56, hovered and 0.28 or 0.16)
+        skin.shine:Show()
+        local rimCol = hovered and { 0.84, 0.70, 0.34 } or { 0.48, 0.42, 0.34 }
+        ns.UI.SetEdgesColor(skin.innerRim, rimCol, 0.92)
+        return true
+    end
+    return false
 end
 
 function ns.ApplyThemeAll()
@@ -184,7 +620,9 @@ ns.DEFAULTS = {
     showMisses = true,
     showProcIcons = true,
     damageSourceStyle = "ICON", -- "OFF", "ICON", or "TEXT"
+    showDamageFeed = true,
     showDotFeed = true,
+    showCooldownFeed = true,
     dotHoldTime = 6.5,          -- seconds after last tick before fading out
     showBuffImpact = true,      -- estimate buff damage contributions in summaries & timelines
     showMinimapButton = true,
@@ -247,7 +685,29 @@ ns.DEFAULTS = {
     summaryShowProcs = true,
     summaryShowBuffs = true,
     summaryClickTimeline = true,
+    summaryBeeAnim = true,
     timelineViewMode = "TRACKS", -- "TRACKS" (ability rows) or "DPS" (DPS line graph)
+
+    -- Independent Cooldown Ready Feed Position & Behavior
+    cdFeedSource = "AUTO",   -- "AUTO", "CDM_ALL", "CDM_ESSENTIAL", or "ALL"
+    cdMinDuration = 3,       -- minimum ability cooldown (seconds) to announce
+    cdShowUpcoming = true,   -- pre-show abilities about to come off cooldown below the feed
+    cdUpcomingLeadTime = 5,  -- seconds before ready to enter the upcoming queue
+    cdCombatOnly = false,
+    cdShowIcons = true,
+    cdPlaySound = false,
+    cdPoint = "CENTER",
+    cdRelPoint = "CENTER",
+    cdX = 0,
+    cdY = 145,
+    cdWidth = 260,
+    cdHeight = 150,
+    cdFontSize = 16,
+    cdDirection = "UP",      -- "UP" or "DOWN"
+    cdAlign = "CENTER",      -- "LEFT", "CENTER", "RIGHT"
+    cdScrollSpeed = 44,      -- pixels per second
+    cdFadeTime = 0.60,       -- fade-out seconds near end of travel
+    cdBgAlpha = 0,
 
     -- Scroll Motion
     direction = "UP",      -- "UP" or "DOWN"
@@ -267,11 +727,12 @@ ns.DEFAULTS = {
 
     -- Colors { r, g, b }
     colors = {
-        damage = { 1.00, 0.96, 0.85 },
-        crit   = { 1.00, 0.72, 0.18 },
-        proc   = { 0.25, 0.92, 0.85 },
-        dot    = { 0.72, 0.95, 0.45 },
-        miss   = { 0.65, 0.68, 0.72 },
+        damage   = { 1.00, 0.96, 0.85 },
+        crit     = { 1.00, 0.72, 0.18 },
+        proc     = { 0.25, 0.92, 0.85 },
+        dot      = { 0.72, 0.95, 0.45 },
+        miss     = { 0.65, 0.68, 0.72 },
+        cooldown = { 0.45, 0.85, 1.00 },
     },
 }
 
@@ -1244,6 +1705,7 @@ function ns.NotifySettingsChanged(kind)
         if ns.IsFeatureActive("feeds") then
             if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
             if ns.DotFeed and ns.DotFeed.ApplyLayout then ns.DotFeed:ApplyLayout() end
+            if ns.CooldownFeed and ns.CooldownFeed.ReflowActive then ns.CooldownFeed:ReflowActive() end
         end
         if ns.IsFeatureActive("combatSummary") and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
             ns.CombatSummary:ApplyLayout()
@@ -1258,6 +1720,7 @@ function ns.NotifySettingsChanged(kind)
         if ns.IsFeatureActive("feeds") then
             if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
             if ns.DotFeed and ns.DotFeed.ApplyLayout then ns.DotFeed:ApplyLayout() end
+            if ns.CooldownFeed and ns.CooldownFeed.ReflowActive then ns.CooldownFeed:ReflowActive() end
         end
         if ns.IsFeatureActive("combatSummary") and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
             ns.CombatSummary:ApplyLayout()
@@ -1742,6 +2205,9 @@ function ns.RunTestPreview()
     elseif sumOn and ns.CombatSummary then
         ns.CombatSummary:RunTestPreview()
     end
+    if feedsOn and ns.db and ns.db.showCooldownFeed ~= false and ns.CooldownFeed then
+        ns.CooldownFeed:RunTestBurst()
+    end
     return true
 end
 
@@ -1768,6 +2234,16 @@ SlashCmdList["COMBEE"] = function(raw)
         ns.Print("Overlays locked.")
     elseif cmd == "test" then
         ns.RunTestPreview()
+    elseif cmd == "cd" or cmd == "cooldown" or cmd == "cooldowns" then
+        if not ns.IsFeatureActive("feeds") then
+            ns.WarnFeaturesInactive("feeds", "Combat Feeds")
+            return
+        end
+        if ns.db and ns.db.showCooldownFeed == false then
+            ns.Print("Cooldown Feed is toggled off — enable 'Show live cooldown feed' in " .. hex .. "/combee|r (Combat Feeds -> Cooldown Feed).")
+            return
+        end
+        if ns.CooldownFeed then ns.CooldownFeed:RunTestBurst() end
     elseif cmd == "summary" then
         if not ns.IsFeatureActive("combatSummary") then
             ns.WarnFeaturesInactive("combatSummary", "Combat Summary Popup")
@@ -1819,8 +2295,8 @@ SlashCmdList["COMBEE"] = function(raw)
         ns.Print("Blizzard floating damage numbers: " .. (ns.db.hideBlizzardDamage and "|cffee6655Hidden|r" or "|cff44ee88Shown|r"))
     else
         ns.Print(string.format(
-            "Commands: %s/combee|r (options), %s/combee meter|r, %s/combee clear|r, %s/combee summary|r, %s/combee timeline|r, %s/combee unlock|r, %s/combee lock|r, %s/combee test|r, %s/combee reset|r, %s/combee blizz|r, %s/combee debug|r, %s/combee log|r",
-            hex, hex, hex, hex, hex, hex, hex, hex, hex, hex, hex, hex
+            "Commands: %s/combee|r (options), %s/combee meter|r, %s/combee clear|r, %s/combee summary|r, %s/combee cd|r, %s/combee timeline|r, %s/combee unlock|r, %s/combee lock|r, %s/combee test|r, %s/combee reset|r, %s/combee blizz|r, %s/combee debug|r, %s/combee log|r",
+            hex, hex, hex, hex, hex, hex, hex, hex, hex, hex, hex, hex, hex
         ))
     end
 end

@@ -39,18 +39,24 @@ local PLOT_PALETTE_DARK = {
     grid      = { 0.18, 0.21, 0.27, 0.45 },
     grid5     = { 0.28, 0.33, 0.40, 0.65 },
     track     = { 0.24, 0.28, 0.34, 0.65 },
+    trackEven = { 0.24, 0.44, 0.50, 0.72 },
+    trackOdd  = { 0.28, 0.32, 0.39, 0.56 },
     hdrLblBg  = { 0.13, 0.16, 0.20, 0.90 },
     hdrPlotBg = { 0.11, 0.14, 0.18, 0.65 },
-    stripe    = { 0.09, 0.11, 0.14 },
+    rowEven   = { 0.14, 0.18, 0.24, 0.62 },
+    rowOdd    = { 0.06, 0.08, 0.11, 0.55 },
 }
 
 local PLOT_PALETTE_BLIZZARD = {
     grid      = { 0.32, 0.26, 0.17, 0.42 },
     grid5     = { 0.52, 0.42, 0.22, 0.65 },
     track     = { 0.42, 0.34, 0.20, 0.55 },
+    trackEven = { 0.62, 0.48, 0.24, 0.68 },
+    trackOdd  = { 0.36, 0.31, 0.26, 0.54 },
     hdrLblBg  = { 0.18, 0.14, 0.09, 0.92 },
     hdrPlotBg = { 0.14, 0.11, 0.08, 0.70 },
-    stripe    = { 0.13, 0.10, 0.08 },
+    rowEven   = { 0.20, 0.15, 0.11, 0.58 },
+    rowOdd    = { 0.07, 0.05, 0.04, 0.55 },
 }
 
 local function GetPlotPalette(th)
@@ -120,7 +126,7 @@ local function GetActiveVisibleSeconds()
 end
 
 local function GetInnerWidths()
-    local pad = ns.GetTheme().isBlizzard and 3 or 1
+    local pad = 1
     local lw = (viewMode == "DPS") and GRAPH_AXIS_WIDTH or LABEL_WIDTH
     local pw = (viewMode == "DPS") and GRAPH_PLOT_WIDTH or PLOT_WIDTH
     return (lw - pad * 2), (pw - pad * 2), pad, lw, pw
@@ -547,9 +553,13 @@ local function AcquireDot()
 
         b.halo = b:CreateTexture(nil, "BACKGROUND")
         b.halo:SetPoint("CENTER")
+        if b.halo.SetSnapToPixelGrid then b.halo:SetSnapToPixelGrid(true) end
+        if b.halo.SetTexelSnappingBias then b.halo:SetTexelSnappingBias(0) end
 
         b.dot = b:CreateTexture(nil, "ARTWORK")
         b.dot:SetPoint("CENTER")
+        if b.dot.SetSnapToPixelGrid then b.dot:SetSnapToPixelGrid(true) end
+        if b.dot.SetTexelSnappingBias then b.dot:SetTexelSnappingBias(0) end
 
         b:SetScript("OnEnter", function(self)
             if not GameTooltip or not self.tipTitle then return end
@@ -847,8 +857,16 @@ local function UpdateViewToggleVisuals()
     local th = ns.GetTheme()
     local isGraph = (viewMode == "DPS")
 
-    ui.viewSwitch.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 1)
-    UI.SetEdgesColor(ui.viewSwitch.edges, isGraph and th.accent or th.line, isGraph and 0.85 or 1)
+    if th.isBlizzard then
+        ns.PaintBlizzButtonSkin(ui.viewSwitch, "normal", false)
+        ui.viewSwitch.bg:SetAlpha(0)
+        UI.SetEdgesColor(ui.viewSwitch.edges, th.line, 0)
+    else
+        ns.PaintBlizzButtonSkin(ui.viewSwitch, "normal", false)
+        ui.viewSwitch.bg:SetAlpha(1)
+        ui.viewSwitch.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 1)
+        UI.SetEdgesColor(ui.viewSwitch.edges, isGraph and th.accent or th.line, isGraph and 0.85 or 1)
+    end
 
     if isGraph then
         ui.switchTracksFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.90)
@@ -869,8 +887,16 @@ local function UpdateViewToggleVisuals()
     end
 
     if ui.zoomFitBtn then
-        ui.zoomFitBtn.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 1)
-        UI.SetEdgesColor(ui.zoomFitBtn.edges, th.line, 1)
+        if th.isBlizzard then
+            ns.PaintBlizzButtonSkin(ui.zoomFitBtn, "normal", false)
+            ui.zoomFitBtn.bg:SetAlpha(0)
+            UI.SetEdgesColor(ui.zoomFitBtn.edges, th.line, 0)
+        else
+            ns.PaintBlizzButtonSkin(ui.zoomFitBtn, "normal", false)
+            ui.zoomFitBtn.bg:SetAlpha(1)
+            ui.zoomFitBtn.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 1)
+            UI.SetEdgesColor(ui.zoomFitBtn.edges, th.line, 1)
+        end
         ui.zoomFitLbl:SetTextColor(th.btnText[1], th.btnText[2], th.btnText[3], 1)
     end
 end
@@ -1453,8 +1479,30 @@ RenderViewport = function()
     local showBuffEst = ns.db and ns.db.showBuffImpact == true
     local defaultDmgCol = (ns.db and ns.db.colors and ns.db.colors.damage) or ns.DEFAULTS.colors.damage
 
+    local effScale = (ui.plotContent and ui.plotContent:GetEffectiveScale()) or 1
+    if effScale <= 0 then effScale = 1 end
+    local px = 1 / effScale
+    local function SnapPx(v)
+        return math.floor((v / px) + 0.5) * px
+    end
+    local function LayoutSymmetricDot(b, dotSize, haloPad)
+        local dSz = math.max(px * 2, SnapPx(dotSize))
+        b.dot:ClearAllPoints()
+        b.dot:SetPoint("CENTER", b, "CENTER", 0, 0)
+        b.dot:SetSize(dSz, dSz)
+        if haloPad and haloPad > 0 then
+            local padPx = math.max(px, SnapPx(haloPad))
+            b.halo:ClearAllPoints()
+            b.halo:SetPoint("TOPLEFT", b.dot, "TOPLEFT", -padPx, padPx)
+            b.halo:SetPoint("BOTTOMRIGHT", b.dot, "BOTTOMRIGHT", padPx, -padPx)
+            b.halo:Show()
+        else
+            b.halo:Hide()
+        end
+    end
+
     for _, track in ipairs(builtTracks) do
-        local centerY = track.y - (ROW_HEIGHT * 0.5)
+        local centerY = SnapPx(track.y - (ROW_HEIGHT * 0.5))
 
         if track.kind == "damage" then
             local td = track.data
@@ -1463,7 +1511,7 @@ RenderViewport = function()
 
             for _, hit in ipairs(td.hits or {}) do
                 if hit.t >= (viewStart - 0.15) and hit.t <= (viewEnd + 0.15) then
-                    local x = (hit.t - viewStart) * pxPerSec
+                    local x = SnapPx((hit.t - viewStart) * pxPerSec)
                     local b = AcquireDot()
                     b:ClearAllPoints()
                     b:SetPoint("CENTER", ui.plotContent, "TOPLEFT", x, centerY)
@@ -1471,10 +1519,16 @@ RenderViewport = function()
                     if hit.isMiss == true then
                         local hitSize = 8
                         b:SetSize(hitSize + 6, hitSize + 6)
-                        b.halo:SetSize(hitSize, hitSize)
+                        local outerSz = math.max(px * 4, SnapPx(hitSize))
+                        local borderPx = math.max(px, SnapPx(2))
+                        b.halo:ClearAllPoints()
+                        b.halo:SetPoint("CENTER", b, "CENTER", 0, 0)
+                        b.halo:SetSize(outerSz, outerSz)
                         b.halo:SetColorTexture(missCol[1], missCol[2], missCol[3], 0.95)
                         b.halo:Show()
-                        b.dot:SetSize(hitSize - 4, hitSize - 4)
+                        b.dot:ClearAllPoints()
+                        b.dot:SetPoint("TOPLEFT", b.halo, "TOPLEFT", borderPx, -borderPx)
+                        b.dot:SetPoint("BOTTOMRIGHT", b.halo, "BOTTOMRIGHT", -borderPx, borderPx)
                         b.dot:SetColorTexture(th.plotBg[1], th.plotBg[2], th.plotBg[3], 1)
 
                         local mLabel = hit.missType or "Miss"
@@ -1486,8 +1540,7 @@ RenderViewport = function()
                     elseif hit.isEstimated == true then
                         local hitSize = 6
                         b:SetSize(hitSize + 6, hitSize + 6)
-                        b.halo:Hide()
-                        b.dot:SetSize(hitSize, hitSize)
+                        LayoutSymmetricDot(b, hitSize, 0)
                         b.dot:SetColorTexture(col[1], col[2], col[3], 0.62)
 
                         b.tipTitle = td.name
@@ -1500,14 +1553,11 @@ RenderViewport = function()
                         local hitSize = isCrit and 10 or 7
                         b:SetSize(hitSize + 6, hitSize + 6)
                         if isCrit then
-                            b.halo:SetSize(hitSize + 4, hitSize + 4)
+                            LayoutSymmetricDot(b, hitSize, 2)
                             b.halo:SetColorTexture(critCol[1], critCol[2], critCol[3], 0.35)
-                            b.halo:Show()
-                            b.dot:SetSize(hitSize, hitSize)
                             b.dot:SetColorTexture(critCol[1], critCol[2], critCol[3], 1)
                         else
-                            b.halo:Hide()
-                            b.dot:SetSize(hitSize, hitSize)
+                            LayoutSymmetricDot(b, hitSize, 0)
                             b.dot:SetColorTexture(col[1], col[2], col[3], 1)
                         end
 
@@ -1575,16 +1625,14 @@ RenderViewport = function()
             local pd = track.data
             for _, pt in ipairs(pd.points or {}) do
                 if pt >= (viewStart - 0.15) and pt <= (viewEnd + 0.15) then
-                    local x = (pt - viewStart) * pxPerSec
+                    local x = SnapPx((pt - viewStart) * pxPerSec)
                     local b = AcquireDot()
                     b:SetSize(14, 14)
                     b:ClearAllPoints()
                     b:SetPoint("CENTER", ui.plotContent, "TOPLEFT", x, centerY)
 
-                    b.halo:SetSize(12, 12)
-                    b.halo:SetColorTexture(procCol[1], procCol[2], procCol[3], 0.30)
-                    b.halo:Show()
-                    b.dot:SetSize(8, 8)
+                    LayoutSymmetricDot(b, 8, 2)
+                    b.halo:SetColorTexture(procCol[1], procCol[2], procCol[3], 0.32)
                     b.dot:SetColorTexture(procCol[1], procCol[2], procCol[3], 1)
 
                     b.tipTitle = pd.name .. " " .. procHex .. "(Proc)|r"
@@ -1675,7 +1723,7 @@ local function RebuildRows()
         end
     end
 
-    local pad = th.isBlizzard and 3 or 1
+    local pad = 1
     local innerLabelW = LABEL_WIDTH - pad * 2
     local innerPlotW = PLOT_WIDTH - pad * 2
     local innerPlotH = PLOT_HEIGHT - pad * 2
@@ -1697,6 +1745,7 @@ local function RebuildRows()
     end
     ui.vSlider.silent = false
 
+    local sectionRowIdx = 0
     for i, tr in ipairs(builtTracks) do
         local lr = pools.labelRowFrames[i]
         if not lr then
@@ -1727,6 +1776,7 @@ local function RebuildRows()
         pr:ClearAllPoints()
 
         if tr.kind == "header" then
+            sectionRowIdx = 0
             lr:SetSize(innerLabelW, HEADER_HEIGHT)
             lr:SetPoint("TOPLEFT", ui.labelContent, "TOPLEFT", 0, tr.y)
             lr.bg:SetColorTexture(pp.hdrLblBg[1], pp.hdrLblBg[2], pp.hdrLblBg[3], pp.hdrLblBg[4])
@@ -1743,9 +1793,14 @@ local function RebuildRows()
             pr.bg:SetColorTexture(pp.hdrPlotBg[1], pp.hdrPlotBg[2], pp.hdrPlotBg[3], pp.hdrPlotBg[4])
             pr.baseLine:Hide()
         else
+            sectionRowIdx = sectionRowIdx + 1
+            local isEvenRow = (sectionRowIdx % 2 == 0)
+            local rowCol = isEvenRow and pp.rowEven or pp.rowOdd
+            local lineCol = isEvenRow and pp.trackEven or pp.trackOdd
+
             lr:SetSize(innerLabelW, ROW_HEIGHT)
             lr:SetPoint("TOPLEFT", ui.labelContent, "TOPLEFT", 0, tr.y)
-            lr.bg:SetColorTexture(pp.stripe[1], pp.stripe[2], pp.stripe[3], (i % 2 == 0) and 0.45 or 0.15)
+            lr.bg:SetColorTexture(rowCol[1], rowCol[2], rowCol[3], rowCol[4])
 
             local d = tr.data
             if not ns.IsSecret(d.icon) and d.icon ~= nil then
@@ -1786,8 +1841,8 @@ local function RebuildRows()
 
             pr:SetSize(innerPlotW, ROW_HEIGHT)
             pr:SetPoint("TOPLEFT", ui.plotContent, "TOPLEFT", 0, tr.y)
-            pr.bg:SetColorTexture(pp.stripe[1], pp.stripe[2], pp.stripe[3], (i % 2 == 0) and 0.35 or 0.10)
-            pr.baseLine:SetColorTexture(pp.track[1], pp.track[2], pp.track[3], pp.track[4])
+            pr.bg:SetColorTexture(rowCol[1], rowCol[2], rowCol[3], rowCol[4])
+            pr.baseLine:SetColorTexture(lineCol[1], lineCol[2], lineCol[3], lineCol[4])
             pr.baseLine:Show()
         end
 
@@ -1978,7 +2033,7 @@ local function ApplyWindowChrome()
     ns.ApplyChrome(ui.labelClip, "card")
     ns.ApplyChrome(ui.plotClip, "plot")
 
-    local pad = th.isBlizzard and 3 or 1
+    local pad = 1
     if ui.labelInnerClip then
         ui.labelInnerClip:ClearAllPoints()
         ui.labelInnerClip:SetPoint("TOPLEFT", ui.labelClip, "TOPLEFT", pad, -pad)
@@ -2000,9 +2055,20 @@ local function ApplyWindowChrome()
     ui.cornerLbl:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 1)
     ui.rangeFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 1)
 
-    ui.closeBtn.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 1)
-    UI.SetEdgesColor(ui.closeBtn.edges, th.line, 1)
-    ui.closeLbl:SetTextColor(th.btnText[1], th.btnText[2], th.btnText[3], 1)
+    if th.isBlizzard then
+        local handled = ns.PaintBlizzButtonSkin(ui.closeBtn, "normal", false)
+        ui.closeBtn.bg:SetAlpha(0)
+        UI.SetEdgesColor(ui.closeBtn.edges, th.line, 0)
+        ui.closeLbl:SetShown(not handled)
+        ui.closeLbl:SetTextColor(th.btnText[1], th.btnText[2], th.btnText[3], 1)
+    else
+        ns.PaintBlizzButtonSkin(ui.closeBtn, "normal", false)
+        ui.closeBtn.bg:SetAlpha(1)
+        ui.closeBtn.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 1)
+        UI.SetEdgesColor(ui.closeBtn.edges, th.line, 1)
+        ui.closeLbl:Show()
+        ui.closeLbl:SetTextColor(th.btnText[1], th.btnText[2], th.btnText[3], 1)
+    end
 
     UpdateViewToggleVisuals()
 
@@ -2051,15 +2117,23 @@ local function BuildWindow()
     ui.closeLbl = UI.MakeText(closeBtn, 11, th.btnText, "CENTER", true)
     ui.closeLbl:SetPoint("CENTER")
     ui.closeLbl:SetText("X")
+    ns.EnsureBlizzButtonSkin(closeBtn, "close")
     closeBtn:SetScript("OnEnter", function(self)
         local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-        if cur.isBlizzard then UI.SetEdgesColor(self.edges, cur.accent, 0.95) end
+        if cur.isBlizzard then
+            ns.PaintBlizzButtonSkin(self, "hover", false)
+        else
+            self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
+        end
     end)
     closeBtn:SetScript("OnLeave", function(self)
         local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btn[1], cur.btn[2], cur.btn[3], 1)
-        UI.SetEdgesColor(self.edges, cur.line, 1)
+        if cur.isBlizzard then
+            ns.PaintBlizzButtonSkin(self, "normal", false)
+        else
+            self.bg:SetColorTexture(cur.btn[1], cur.btn[2], cur.btn[3], 1)
+            UI.SetEdgesColor(self.edges, cur.line, 1)
+        end
     end)
     closeBtn:SetScript("OnClick", function() win:Hide() end)
 
@@ -2070,6 +2144,7 @@ local function BuildWindow()
     viewSwitch:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
     viewSwitch.bg = UI.Fill(viewSwitch, th.btn)
     viewSwitch.edges = UI.Border(viewSwitch, th.line)
+    ns.EnsureBlizzButtonSkin(viewSwitch, "control")
 
     ui.switchTracksFS = UI.MakeText(viewSwitch, 10, th.text, "LEFT", true)
     ui.switchTracksFS:SetPoint("LEFT", 8, 0)
@@ -2092,8 +2167,12 @@ local function BuildWindow()
 
     viewSwitch:SetScript("OnEnter", function(self)
         local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-        UI.SetEdgesColor(self.edges, cur.accent, 0.95)
+        if cur.isBlizzard then
+            ns.PaintBlizzButtonSkin(self, "hover", false)
+        else
+            self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
+            UI.SetEdgesColor(self.edges, cur.accent, 0.95)
+        end
         if GameTooltip then
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:ClearLines()
@@ -2266,15 +2345,23 @@ local function BuildWindow()
     ui.zoomFitLbl = UI.MakeText(zoomFitBtn, 10, th.btnText, "CENTER", true)
     ui.zoomFitLbl:SetPoint("CENTER")
     ui.zoomFitLbl:SetText("Full")
+    ns.EnsureBlizzButtonSkin(zoomFitBtn, "red")
     zoomFitBtn:SetScript("OnEnter", function(self)
         local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-        if cur.isBlizzard then UI.SetEdgesColor(self.edges, cur.accent, 0.95) end
+        if cur.isBlizzard then
+            ns.PaintBlizzButtonSkin(self, "hover", false)
+        else
+            self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
+        end
     end)
     zoomFitBtn:SetScript("OnLeave", function(self)
         local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btn[1], cur.btn[2], cur.btn[3], 1)
-        UI.SetEdgesColor(self.edges, cur.line, 1)
+        if cur.isBlizzard then
+            ns.PaintBlizzButtonSkin(self, "normal", false)
+        else
+            self.bg:SetColorTexture(cur.btn[1], cur.btn[2], cur.btn[3], 1)
+            UI.SetEdgesColor(self.edges, cur.line, 1)
+        end
     end)
     zoomFitBtn:SetScript("OnClick", function()
         local dur = math.max(1.0, (currentData and currentData.duration) or DEFAULT_GRAPH_SECONDS)

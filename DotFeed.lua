@@ -388,7 +388,7 @@ function DotFeed:ApplyLayout()
     local unlocked = overlay:IsUnlocked()
     local activeFeat = ns.IsFeatureActive("feeds")
 
-    overlay:ApplyPosition(db.dotWidth or 176, db.dotHeight or 180, db.dotBgAlpha or 0)
+    overlay:ApplyPosition(176, 180, db.dotBgAlpha or 0)
 
     if not db.showDotFeed or not activeFeat then
         self:ClearAll()

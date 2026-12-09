@@ -56,7 +56,7 @@ local function CreateCheckIndicator(parent, anchorPoint, x, y)
     local cur = ns.GetTheme()
     local pt = anchorPoint or "LEFT"
     local box = CreateFrame("Frame", nil, parent)
-    box:SetSize(15, 15)
+    box:SetSize(16, 16)
     box:SetPoint(pt, parent, pt, x or 0, y or 0)
     box.bg = Fill(box, cur.btn)
     box.edges = Border(box, cur.line)
@@ -68,18 +68,56 @@ local function CreateCheckIndicator(parent, anchorPoint, x, y)
     fill:Hide()
     box.fill = fill
 
+    -- Blizzard native minimal checkbox box & crisp gold checkmark
+    local blizzBox = box:CreateTexture(nil, "BACKGROUND", nil, 1)
+    blizzBox:SetAllPoints(box)
+    blizzBox:Hide()
+    box.hasBlizzBoxAtlas = ns.TrySetAtlas(blizzBox, { "checkbox-minimal" }, false)
+    box.blizzBox = blizzBox
+
+    local blizzCheck = box:CreateTexture(nil, "OVERLAY", nil, 2)
+    blizzCheck:SetPoint("CENTER", box, "CENTER", 0, 0)
+    blizzCheck:SetSize(14, 14)
+    if not ns.TrySetAtlas(blizzCheck, { "checkmark-minimal" }, false) then
+        blizzCheck:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+        blizzCheck:SetSize(18, 18)
+        blizzCheck:SetVertexColor(1.00, 0.86, 0.14, 1)
+    end
+    blizzCheck:Hide()
+    box.blizzCheck = blizzCheck
+
     function box:Paint(th, checked, hovered)
-        PaintControlSurface(self.bg, self.edges, th, hovered)
-        self.fill:SetColorTexture(th.accent[1], th.accent[2], th.accent[3], 1)
-        self.fill:SetShown(checked)
-        if checked or hovered then
-            SetEdgesColor(self.edges, th.accent, 0.95)
+        if th.isBlizzard then
+            self.fill:Hide()
+            if self.hasBlizzBoxAtlas then
+                self.bg:SetAlpha(0)
+                SetEdgesColor(self.edges, th.line, 0)
+                self.blizzBox:SetVertexColor(hovered and 1.25 or 1, hovered and 1.20 or 1, hovered and 1.15 or 1, 1)
+                self.blizzBox:Show()
+            else
+                self.blizzBox:Hide()
+                self.bg:SetAlpha(1)
+                self.bg:SetColorTexture(hovered and 0.16 or 0.08, hovered and 0.13 or 0.07, hovered and 0.10 or 0.06, 0.96)
+                local edgeCol = hovered and th.accent or { 0.50, 0.41, 0.29 }
+                SetEdgesColor(self.edges, edgeCol, 0.95)
+            end
+            self.blizzCheck:SetShown(checked == true)
+        else
+            self.blizzBox:Hide()
+            self.blizzCheck:Hide()
+            self.bg:SetAlpha(1)
+            PaintControlSurface(self.bg, self.edges, th, hovered)
+            self.fill:SetColorTexture(th.accent[1], th.accent[2], th.accent[3], 1)
+            self.fill:SetShown(checked == true)
+            if checked or hovered then
+                SetEdgesColor(self.edges, th.accent, 0.95)
+            end
         end
     end
     return box
 end
 
-local function MakeButton(parent, width, height, label, onClick)
+local function MakeButton(parent, width, height, label, onClick, blizzKind)
     local th = ns.GetTheme()
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width, height)
@@ -88,23 +126,44 @@ local function MakeButton(parent, width, height, label, onClick)
     b.label = MakeText(b, 11, th.btnText, "CENTER", true)
     b.label:SetPoint("CENTER")
     b.label:SetText(label)
+    ns.EnsureBlizzButtonSkin(b, blizzKind or "red")
 
     b.selected = false
+    b.isDown = false
     function b:SetText(txt)
         self.label:SetText(txt)
     end
-    function b:Paint()
+    function b:Paint(hovered)
         local cur = ns.GetTheme()
-        if self.selected then
-            if cur.isBlizzard then
-                self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-                SetEdgesColor(self.edges, cur.accent, 1)
-                self.label:SetTextColor(1, 0.96, 0.72, 1)
+        local isHov = (hovered == true) or (hovered == nil and self:IsMouseOver())
+        if cur.isBlizzard then
+            local state = self.isDown and "pressed" or (isHov and "hover" or "normal")
+            local handled = ns.PaintBlizzButtonSkin(self, state, self.selected)
+            self.bg:SetAlpha(0)
+            SetEdgesColor(self.edges, cur.line, 0)
+            if (blizzKind == "close") and handled then
+                self.label:Hide()
             else
-                self.bg:SetColorTexture(cur.accent[1] * 0.28, cur.accent[2] * 0.28, cur.accent[3] * 0.28, 1)
-                SetEdgesColor(self.edges, cur.accent, 0.95)
-                self.label:SetTextColor(1, 1, 1, 1)
+                self.label:Show()
+                if self.selected or isHov then
+                    self.label:SetTextColor(1.00, 0.96, 0.80, 1)
+                else
+                    self.label:SetTextColor(cur.btnText[1], cur.btnText[2], cur.btnText[3], 1)
+                end
             end
+            return
+        end
+        ns.PaintBlizzButtonSkin(self, "normal", false)
+        self.bg:SetAlpha(1)
+        self.label:Show()
+        if self.selected then
+            self.bg:SetColorTexture(cur.accent[1] * 0.28, cur.accent[2] * 0.28, cur.accent[3] * 0.28, 1)
+            SetEdgesColor(self.edges, cur.accent, 0.95)
+            self.label:SetTextColor(1, 1, 1, 1)
+        elseif isHov then
+            self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
+            SetEdgesColor(self.edges, cur.line, 1)
+            self.label:SetTextColor(cur.btnText[1], cur.btnText[2], cur.btnText[3], 1)
         else
             self.bg:SetColorTexture(cur.btn[1], cur.btn[2], cur.btn[3], 1)
             SetEdgesColor(self.edges, cur.line, 1)
@@ -117,21 +176,24 @@ local function MakeButton(parent, width, height, label, onClick)
         self:Paint()
     end
 
-    b:SetScript("OnEnter", function(self)
-        local cur = ns.GetTheme()
-        if not self.selected then
-            self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-            if cur.isBlizzard then SetEdgesColor(self.edges, cur.accent, 0.9) end
-        end
-    end)
+    b:SetScript("OnEnter", function(self) self:Paint(true) end)
     b:SetScript("OnLeave", function(self)
-        self:Paint()
+        self.isDown = false
+        self:Paint(false)
+    end)
+    b:SetScript("OnMouseDown", function(self)
+        self.isDown = true
+        self:Paint(true)
+    end)
+    b:SetScript("OnMouseUp", function(self)
+        self.isDown = false
+        self:Paint(self:IsMouseOver())
     end)
     b:SetScript("OnClick", function(self)
         if onClick then onClick(self) end
     end)
 
-    RegisterThemed(function() b:Paint() end)
+    RegisterThemed(function() b:Paint(false) end)
     return b
 end
 
@@ -198,7 +260,7 @@ local function OpenDropdown(dd)
     local items = dd.items or {}
     local rowH = 22
     local menuW = dd.btn:GetWidth()
-    local menuH = (#items * rowH) + 8
+    local menuH = (#items * rowH) + 10
 
     dropdownMenu:SetSize(menuW, menuH)
     dropdownMenu:ClearAllPoints()
@@ -217,12 +279,16 @@ local function OpenDropdown(dd)
                 row.text:SetPoint("RIGHT", -8, 0)
                 row:SetScript("OnEnter", function(self)
                     local th = ns.GetTheme()
-                    self.bg:SetColorTexture(th.btnHov[1], th.btnHov[2], th.btnHov[3], 0.85)
+                    if th.isBlizzard then
+                        self.bg:SetColorTexture(0.32, 0.24, 0.14, 0.72)
+                    else
+                        self.bg:SetColorTexture(th.btnHov[1], th.btnHov[2], th.btnHov[3], 0.85)
+                    end
                 end)
                 row:SetScript("OnLeave", function(self)
                     local th = ns.GetTheme()
                     if self.isSelected then
-                        self.bg:SetColorTexture(th.accent[1] * 0.22, th.accent[2] * 0.22, th.accent[3] * 0.22, 1)
+                        self.bg:SetColorTexture(th.accent[1] * 0.22, th.accent[2] * 0.22, th.accent[3] * 0.22, 0.85)
                     else
                         self.bg:SetColorTexture(th.menu[1], th.menu[2], th.menu[3], 0)
                     end
@@ -231,8 +297,8 @@ local function OpenDropdown(dd)
             end
 
             row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", dropdownMenu, "TOPLEFT", 4, -4 - (i - 1) * rowH)
-            row:SetPoint("TOPRIGHT", dropdownMenu, "TOPRIGHT", -4, -4 - (i - 1) * rowH)
+            row:SetPoint("TOPLEFT", dropdownMenu, "TOPLEFT", 5, -5 - (i - 1) * rowH)
+            row:SetPoint("TOPRIGHT", dropdownMenu, "TOPRIGHT", -5, -5 - (i - 1) * rowH)
             row.text:SetText(item.label)
             row.isSelected = (dd.value == item.value)
 
@@ -271,6 +337,7 @@ local function MakeDropdown(parent, totalWidth, label, items, onSelect, labelWid
     btn:SetPoint("RIGHT", holder, "RIGHT", 0, 0)
     btn.bg = Fill(btn, cur.btn)
     btn.edges = Border(btn, cur.line)
+    ns.EnsureBlizzButtonSkin(btn, "control")
 
     local valFS = MakeText(btn, 11, cur.text, "LEFT", true)
     valFS:SetPoint("LEFT", 8, 0)
@@ -280,26 +347,33 @@ local function MakeDropdown(parent, totalWidth, label, items, onSelect, labelWid
     arrow:SetPoint("RIGHT", -7, 0)
     arrow:SetText("v")
 
-    local function PaintNormal()
+    local function PaintState(hovered)
         local th = ns.GetTheme()
-        lbl:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 1)
-        PaintControlSurface(btn.bg, btn.edges, th, false)
-        valFS:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
-        local ac = th.isBlizzard and th.accent or th.dim
-        arrow:SetTextColor(ac[1], ac[2], ac[3], 1)
+        local lblCol = th.isBlizzard and th.label or th.dim
+        lbl:SetTextColor(lblCol[1], lblCol[2], lblCol[3], 1)
+        if th.isBlizzard then
+            ns.PaintBlizzButtonSkin(btn, hovered and "hover" or "normal", false)
+            btn.bg:SetAlpha(0)
+            SetEdgesColor(btn.edges, th.line, 0)
+            valFS:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
+            arrow:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1)
+        else
+            ns.PaintBlizzButtonSkin(btn, "normal", false)
+            btn.bg:SetAlpha(1)
+            PaintControlSurface(btn.bg, btn.edges, th, hovered)
+            valFS:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
+            local ac = hovered and th.accent or th.dim
+            arrow:SetTextColor(ac[1], ac[2], ac[3], 1)
+        end
     end
 
-    btn:SetScript("OnEnter", function(self)
-        local th = ns.GetTheme()
-        PaintControlSurface(self.bg, self.edges, th, true)
-        arrow:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1)
-    end)
-    btn:SetScript("OnLeave", PaintNormal)
+    btn:SetScript("OnEnter", function() PaintState(true) end)
+    btn:SetScript("OnLeave", function() PaintState(false) end)
     btn:SetScript("OnClick", function()
         OpenDropdown(holder)
     end)
 
-    RegisterThemed(PaintNormal)
+    RegisterThemed(function() PaintState(false) end)
 
     holder.btn = btn
     function holder:SetValue(val)
@@ -330,10 +404,20 @@ local function MakeCheckbox(parent, width, label, onToggle)
     text:SetText(label)
 
     row.checked = false
+    row.disabled = false
+    row.disabledTooltip = nil
     function row:Paint(hovered)
         local th = ns.GetTheme()
-        text:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
-        box:Paint(th, self.checked, hovered == true)
+        if self.disabled then
+            text:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.48)
+            box:SetAlpha(0.40)
+            box:Paint(th, false, false)
+        else
+            local col = th.isBlizzard and th.label or th.text
+            text:SetTextColor(col[1], col[2], col[3], 1)
+            box:SetAlpha(1)
+            box:Paint(th, self.checked, hovered == true)
+        end
     end
 
     function row:SetChecked(val)
@@ -341,13 +425,34 @@ local function MakeCheckbox(parent, width, label, onToggle)
         self:Paint(self:IsMouseOver())
     end
 
+    function row:SetDisabled(disabled, tooltipText)
+        self.disabled = disabled and true or false
+        self.disabledTooltip = tooltipText
+        self:Paint(self:IsMouseOver())
+    end
+
     row:SetScript("OnEnter", function(self)
+        if self.disabled then
+            if self.disabledTooltip and GameTooltip then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine("Requires Live Damage Meter", 1.00, 0.82, 0.25)
+                GameTooltip:AddLine(self.disabledTooltip, 0.82, 0.86, 0.90, true)
+                GameTooltip:Show()
+            end
+            return
+        end
         self:Paint(true)
     end)
     row:SetScript("OnLeave", function(self)
+        if self.disabled then
+            UI.HideTooltipIfOwned(self)
+            return
+        end
         self:Paint(false)
     end)
     row:SetScript("OnClick", function(self)
+        if self.disabled then return end
         CloseDropdown()
         self:SetChecked(not self.checked)
         if onToggle then onToggle(self.checked) end
@@ -377,22 +482,53 @@ local function MakeSlider(parent, width, label, minV, maxV, step, fmt, onChange)
     slider:SetValueStep(step)
     slider:SetObeyStepOnDrag(true)
 
-    local track = slider:CreateTexture(nil, "BACKGROUND")
-    track:SetHeight(4)
-    track:SetPoint("LEFT", 0, 0)
-    track:SetPoint("RIGHT", 0, 0)
+    local trackFrame = CreateFrame("Frame", nil, holder)
+    trackFrame:SetHeight(6)
+    trackFrame:SetPoint("LEFT", slider, "LEFT", 0, 0)
+    trackFrame:SetPoint("RIGHT", slider, "RIGHT", 0, 0)
+    trackFrame:SetFrameLevel(holder:GetFrameLevel() + 1)
+    trackFrame:EnableMouse(false)
+    slider:SetFrameLevel(holder:GetFrameLevel() + 2)
+
+    local track = trackFrame:CreateTexture(nil, "BACKGROUND")
+    track:SetAllPoints(trackFrame)
     track:SetColorTexture(cur.track[1], cur.track[2], cur.track[3], 1)
+    local trackEdges = Border(trackFrame, cur.line, 0)
 
     local thumb = slider:CreateTexture(nil, "OVERLAY")
     thumb:SetSize(12, 12)
     thumb:SetColorTexture(cur.accent[1], cur.accent[2], cur.accent[3], 1)
     slider:SetThumbTexture(thumb)
 
+    local hasBlizzThumbAtlas = ns.HasAtlas("Minimal_Slider_Thumb") or ns.HasAtlas("minimal-slider-thumb")
+
     RegisterThemed(function(th)
-        title:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 1)
-        valText:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
-        track:SetColorTexture(th.track[1], th.track[2], th.track[3], 1)
-        thumb:SetColorTexture(th.accent[1], th.accent[2], th.accent[3], 1)
+        if th.isBlizzard then
+            title:SetTextColor(th.label[1], th.label[2], th.label[3], 1)
+            valText:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1)
+            trackFrame:SetHeight(6)
+            track:SetColorTexture(0.09, 0.08, 0.07, 0.96)
+            SetEdgesColor(trackEdges, { 0.46, 0.37, 0.25 }, 0.85)
+            if hasBlizzThumbAtlas then
+                thumb:SetSize(14, 14)
+                if thumb.SetRotation then thumb:SetRotation(0) end
+                ns.TrySetAtlas(thumb, { "Minimal_Slider_Thumb", "minimal-slider-thumb" }, false)
+                thumb:SetVertexColor(1, 1, 1, 1)
+            else
+                thumb:SetSize(10, 10)
+                thumb:SetColorTexture(0.86, 0.68, 0.44, 1)
+                if thumb.SetRotation then thumb:SetRotation(math.pi / 4) end
+            end
+        else
+            title:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 1)
+            valText:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
+            trackFrame:SetHeight(4)
+            track:SetColorTexture(th.track[1], th.track[2], th.track[3], 1)
+            SetEdgesColor(trackEdges, th.line, 0)
+            thumb:SetSize(12, 12)
+            if thumb.SetRotation then thumb:SetRotation(0) end
+            thumb:SetColorTexture(th.accent[1], th.accent[2], th.accent[3], 1)
+        end
     end)
 
     local silent = false
@@ -479,6 +615,7 @@ local function MakeColorSwatch(parent, width, label, colorKey)
     btn:SetSize(width, 24)
     btn.bg = Fill(btn, cur.btn)
     btn.edges = Border(btn, cur.line)
+    ns.EnsureBlizzButtonSkin(btn, "control")
 
     local swatch = btn:CreateTexture(nil, "ARTWORK")
     swatch:SetSize(16, 14)
@@ -488,18 +625,25 @@ local function MakeColorSwatch(parent, width, label, colorKey)
     lbl:SetPoint("LEFT", swatch, "RIGHT", 8, 0)
     lbl:SetText(label)
 
-    local function PaintNormal()
+    local function PaintState(hovered)
         local th = ns.GetTheme()
-        PaintControlSurface(btn.bg, btn.edges, th, false)
-        lbl:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
+        if th.isBlizzard then
+            ns.PaintBlizzButtonSkin(btn, hovered and "hover" or "normal", false)
+            btn.bg:SetAlpha(0)
+            SetEdgesColor(btn.edges, th.line, 0)
+            lbl:SetTextColor(th.label[1], th.label[2], th.label[3], 1)
+        else
+            ns.PaintBlizzButtonSkin(btn, "normal", false)
+            btn.bg:SetAlpha(1)
+            PaintControlSurface(btn.bg, btn.edges, th, hovered)
+            lbl:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
+        end
     end
 
-    RegisterThemed(PaintNormal)
+    RegisterThemed(function() PaintState(false) end)
 
-    btn:SetScript("OnEnter", function(self)
-        PaintControlSurface(self.bg, self.edges, ns.GetTheme(), true)
-    end)
-    btn:SetScript("OnLeave", PaintNormal)
+    btn:SetScript("OnEnter", function() PaintState(true) end)
+    btn:SetScript("OnLeave", function() PaintState(false) end)
 
     function btn:RefreshColor()
         local col = ns.db and ns.db.colors and ns.db.colors[colorKey]
@@ -520,10 +664,26 @@ local function MakeColorSwatch(parent, width, label, colorKey)
 end
 
 local function AddSectionHeading(parent, y, txt)
-    local h = MakeText(parent, 12, ns.GetTheme().accent, "LEFT", true)
+    local h = MakeText(parent, 12, ns.GetTheme().heading or ns.GetTheme().accent, "LEFT", true)
     h:SetPoint("TOPLEFT", 14, y)
     h:SetText(txt)
-    RegisterThemed(function(th) h:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1) end)
+
+    local rule = parent:CreateTexture(nil, "BORDER")
+    rule:SetHeight(1)
+    rule:SetPoint("TOPLEFT", parent, "TOPLEFT", 14, y - 16)
+    rule:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -14, y - 16)
+    rule:Hide()
+
+    RegisterThemed(function(th)
+        local col = th.heading or th.accent
+        h:SetTextColor(col[1], col[2], col[3], 1)
+        if th.isBlizzard then
+            rule:SetColorTexture(th.line[1], th.line[2], th.line[3], 0.58)
+            rule:Show()
+        else
+            rule:Hide()
+        end
+    end)
     return y - 24
 end
 
@@ -554,35 +714,55 @@ local function MakeTabButton(parent, width, height, label, onClick)
 
     function b:Paint()
         local cur = ns.GetTheme()
-        self.accentBar:SetColorTexture(cur.accent[1], cur.accent[2], cur.accent[3], 1)
-        if self.active then
-            self.accentBar:Show()
-            if cur.isBlizzard then
-                self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-                SetEdgesColor(self.edges, cur.accent, 0.95)
-                self.label:SetTextColor(1, 0.96, 0.72, 1)
+        self.accentBar:ClearAllPoints()
+        if self.edges[2] then self.edges[2]:SetAlpha(1) end
+        if cur.isBlizzard then
+            -- Match Blizzard Options top folder tabs (Game / AddOns)
+            self.accentBar:SetPoint("TOPLEFT", 1, -1)
+            self.accentBar:SetPoint("TOPRIGHT", -1, -1)
+            self.accentBar:SetHeight(1)
+            self.accentBar:SetColorTexture(0.95, 0.78, 0.30, 0.85)
+            if self.active then
+                self.accentBar:Show()
+                self.bg:SetColorTexture(0.18, 0.14, 0.11, 0.96)
+                SetEdgesColor(self.edges, { 0.54, 0.43, 0.28 }, 0.95)
+                if self.edges[2] then self.edges[2]:SetAlpha(0) end -- open bottom edge into panel
+                self.label:SetTextColor(1.00, 0.97, 0.88, 1)
             else
+                self.accentBar:Hide()
+                self.bg:SetColorTexture(0.09, 0.07, 0.06, 0.78)
+                SetEdgesColor(self.edges, cur.line, 0.70)
+                self.label:SetTextColor(0.84, 0.73, 0.52, 1)
+            end
+        else
+            self.accentBar:SetPoint("BOTTOMLEFT", 1, 1)
+            self.accentBar:SetPoint("BOTTOMRIGHT", -1, 1)
+            self.accentBar:SetHeight(2)
+            self.accentBar:SetColorTexture(cur.accent[1], cur.accent[2], cur.accent[3], 1)
+            if self.active then
+                self.accentBar:Show()
                 self.bg:SetColorTexture(cur.accent[1] * 0.20, cur.accent[2] * 0.20, cur.accent[3] * 0.20, 1)
                 SetEdgesColor(self.edges, cur.accent, 0.85)
                 self.label:SetTextColor(1, 1, 1, 1)
-            end
-        else
-            self.accentBar:Hide()
-            if cur.isBlizzard then
-                self.bg:SetColorTexture(0.11, 0.09, 0.07, 0.92)
             else
+                self.accentBar:Hide()
                 self.bg:SetColorTexture(cur.card[1], cur.card[2], cur.card[3], 0.95)
+                SetEdgesColor(self.edges, cur.line, 0.9)
+                self.label:SetTextColor(cur.dim[1], cur.dim[2], cur.dim[3], 1)
             end
-            SetEdgesColor(self.edges, cur.line, 0.9)
-            self.label:SetTextColor(cur.dim[1], cur.dim[2], cur.dim[3], 1)
         end
     end
 
     b:SetScript("OnEnter", function(self)
         if not self.active then
             local cur = ns.GetTheme()
-            self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 0.9)
-            self.label:SetTextColor(cur.text[1], cur.text[2], cur.text[3], 1)
+            if cur.isBlizzard then
+                self.bg:SetColorTexture(0.15, 0.12, 0.09, 0.90)
+                self.label:SetTextColor(1.00, 0.90, 0.58, 1)
+            else
+                self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 0.9)
+                self.label:SetTextColor(cur.text[1], cur.text[2], cur.text[3], 1)
+            end
         end
     end)
     b:SetScript("OnLeave", function(self)
@@ -635,7 +815,8 @@ local function MakeFeatureToggleRow(parent, width, spec)
         local state, enabled = ns.GetFeatureState(spec.key)
         self.checked = enabled
 
-        titleFS:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
+        local titleCol = th.isBlizzard and th.label or th.text
+        titleFS:SetTextColor(titleCol[1], titleCol[2], titleCol[3], 1)
         descFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.88)
         box:Paint(th, enabled, hovered == true)
 
@@ -663,61 +844,71 @@ local function MakeFeatureToggleRow(parent, width, spec)
     return holder
 end
 
-local function MakeTabCards(page, tabKey)
-    local leftCard = CreateFrame("Frame", nil, page, "BackdropTemplate")
-    leftCard:SetSize(258, 424)
+local function AttachFeatureGate(page, tabKey, leftCard, rightCard, activeRoot)
+    local feat = tabKey and ns.GetFeatureForTab and ns.GetFeatureForTab(tabKey) or nil
+    if not feat then return end
+
+    local gateCard = CreateFrame("Frame", nil, page, "BackdropTemplate")
+    gateCard:SetAllPoints(page)
+    gateCard:Hide()
+    RegisterThemed(function() ns.ApplyChrome(gateCard, "card") end)
+
+    local gTitle = MakeText(gateCard, 14, ns.GetTheme().accent, "CENTER", true)
+    gTitle:SetPoint("TOP", gateCard, "TOP", 0, -108)
+    gTitle:SetText(feat.label or feat.key)
+    RegisterThemed(function(th) gTitle:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1) end)
+
+    local gDesc = MakeText(gateCard, 11, ns.GetTheme().dim, "CENTER", false)
+    gDesc:SetWidth(380)
+    gDesc:SetPoint("TOP", gTitle, "BOTTOM", 0, -10)
+    if gDesc.SetSpacing then gDesc:SetSpacing(3) end
+    RegisterThemed(function(th) gDesc:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.95) end)
+
+    local gActionBtn = MakeButton(gateCard, 230, 28, "Enable Feature", nil)
+    gActionBtn:SetPoint("TOP", gDesc, "BOTTOM", 0, -22)
+    gActionBtn:SetSelected(true)
+
+    local gate = {
+        spec = feat,
+        activeRoot = activeRoot,
+        leftCard = leftCard,
+        rightCard = rightCard,
+        gateCard = gateCard,
+        descFS = gDesc,
+        actionBtn = gActionBtn,
+        state = "LOADED",
+    }
+    gActionBtn:SetScript("OnClick", function()
+        if gate.state == "PENDING_LOAD" then
+            if ReloadUI then ReloadUI() end
+        elseif gate.state == "PAUSED" then
+            ns.SetFeatureEnabled(feat.key, true)
+        elseif gate.state == "UNLOADED" then
+            ns.SetFeatureEnabled(feat.key, true)
+            if ReloadUI then ReloadUI() end
+        end
+    end)
+    tabFeatureGates[tabKey] = gate
+end
+
+local function MakeCardPair(parent, height)
+    local h = height or 424
+    local leftCard = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    leftCard:SetSize(258, h)
     leftCard:SetPoint("TOPLEFT", 0, 0)
     RegisterThemed(function() ns.ApplyChrome(leftCard, "card") end)
 
-    local rightCard = CreateFrame("Frame", nil, page, "BackdropTemplate")
-    rightCard:SetSize(258, 424)
+    local rightCard = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    rightCard:SetSize(258, h)
     rightCard:SetPoint("TOPRIGHT", 0, 0)
     RegisterThemed(function() ns.ApplyChrome(rightCard, "card") end)
 
-    local feat = tabKey and ns.GetFeatureForTab and ns.GetFeatureForTab(tabKey) or nil
-    if feat then
-        local gateCard = CreateFrame("Frame", nil, page, "BackdropTemplate")
-        gateCard:SetAllPoints(page)
-        gateCard:Hide()
-        RegisterThemed(function() ns.ApplyChrome(gateCard, "card") end)
+    return leftCard, rightCard
+end
 
-        local gTitle = MakeText(gateCard, 14, ns.GetTheme().accent, "CENTER", true)
-        gTitle:SetPoint("TOP", gateCard, "TOP", 0, -108)
-        gTitle:SetText(feat.label or feat.key)
-        RegisterThemed(function(th) gTitle:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1) end)
-
-        local gDesc = MakeText(gateCard, 11, ns.GetTheme().dim, "CENTER", false)
-        gDesc:SetWidth(380)
-        gDesc:SetPoint("TOP", gTitle, "BOTTOM", 0, -10)
-        if gDesc.SetSpacing then gDesc:SetSpacing(3) end
-        RegisterThemed(function(th) gDesc:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.95) end)
-
-        local gActionBtn = MakeButton(gateCard, 230, 28, "Enable Feature", nil)
-        gActionBtn:SetPoint("TOP", gDesc, "BOTTOM", 0, -22)
-        gActionBtn:SetSelected(true)
-
-        local gate = {
-            spec = feat,
-            leftCard = leftCard,
-            rightCard = rightCard,
-            gateCard = gateCard,
-            descFS = gDesc,
-            actionBtn = gActionBtn,
-            state = "LOADED",
-        }
-        gActionBtn:SetScript("OnClick", function()
-            if gate.state == "PENDING_LOAD" then
-                if ReloadUI then ReloadUI() end
-            elseif gate.state == "PAUSED" then
-                ns.SetFeatureEnabled(feat.key, true)
-            elseif gate.state == "UNLOADED" then
-                ns.SetFeatureEnabled(feat.key, true)
-                if ReloadUI then ReloadUI() end
-            end
-        end)
-        tabFeatureGates[tabKey] = gate
-    end
-
+local function MakeTabCards(page, tabKey)
+    local leftCard, rightCard = MakeCardPair(page, 424)
+    AttachFeatureGate(page, tabKey, leftCard, rightCard, nil)
     return leftCard, rightCard
 end
 
@@ -747,6 +938,13 @@ local UNLOCK_SPECS = {
         keys = { "summary" },
         features = { "combatSummary" },
         warnLabel = "Combat Summary Popup",
+        unlockText = "Unlock",
+        lockText = "Lock",
+    },
+    cooldown = {
+        keys = { "cooldown" },
+        features = { "feeds" },
+        warnLabel = "Combat Feeds",
         unlockText = "Unlock",
         lockText = "Lock",
     },
@@ -831,8 +1029,22 @@ local function BuildWindow()
         sub:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 1)
     end)
 
-    local closeBtn = MakeButton(win, 24, 24, "X", function() win:Hide() end)
+    local closeBtn = MakeButton(win, 24, 24, "X", function() win:Hide() end, "close")
     closeBtn:SetPoint("TOPRIGHT", -16, -15)
+
+    local tabRule = win:CreateTexture(nil, "BORDER")
+    tabRule:SetHeight(1)
+    tabRule:SetPoint("TOPLEFT", win, "TOPLEFT", 14, -82)
+    tabRule:SetPoint("TOPRIGHT", win, "TOPRIGHT", -14, -82)
+    tabRule:Hide()
+    RegisterThemed(function(th)
+        if th.isBlizzard then
+            tabRule:SetColorTexture(th.line[1], th.line[2], th.line[3], 0.72)
+            tabRule:Show()
+        else
+            tabRule:Hide()
+        end
+    end)
 
     ----------------------------------------------------------------------------
     -- Tab Navigation Bar (5 tabs across 528px content width)
@@ -925,7 +1137,7 @@ local function BuildWindow()
             fRow:SetPoint("TOPLEFT", 14, ly)
             controls.featureRows[feat.key] = fRow
             lastFeatureRow = fRow
-            ly = ly - 42
+            ly = ly - 37
         end
         controls.lastFeatureRow = lastFeatureRow
 
@@ -934,7 +1146,7 @@ local function BuildWindow()
             if ReloadUI then ReloadUI() end
         end)
         if lastFeatureRow then
-            reloadBtn:SetPoint("TOPLEFT", lastFeatureRow, "BOTTOMLEFT", 0, -4)
+            reloadBtn:SetPoint("TOPLEFT", lastFeatureRow, "BOTTOMLEFT", 0, -2)
         else
             reloadBtn:SetPoint("TOPLEFT", 14, ly - 2)
         end
@@ -943,9 +1155,9 @@ local function BuildWindow()
         controls.reloadFeaturesBtn = reloadBtn
 
         local rulesGroup = CreateFrame("Frame", nil, genLeft)
-        rulesGroup:SetSize(258, 170)
+        rulesGroup:SetSize(258, 150)
         if lastFeatureRow then
-            rulesGroup:SetPoint("TOPLEFT", lastFeatureRow, "BOTTOMLEFT", -14, -8)
+            rulesGroup:SetPoint("TOPLEFT", lastFeatureRow, "BOTTOMLEFT", -14, -6)
         else
             rulesGroup:SetPoint("TOPLEFT", genLeft, "TOPLEFT", 0, ly - 4)
         end
@@ -953,7 +1165,7 @@ local function BuildWindow()
 
         local rgy = AddSectionHeading(rulesGroup, 0, "Shared Rules")
 
-        AddCheckList(rulesGroup, rgy, 25, {
+        AddCheckList(rulesGroup, rgy, 22, {
             { key = "hideBlizzardDamage", label = "Hide Blizzard floating damage",     cb = function() ns.ApplyBlizzardFCTSetting() end },
             { key = "filterPetHits",      label = "Filter out pet hits",               cb = function() ns.NotifySettingsChanged("petFilter") end },
             { key = "showBuffImpact",     label = "Show buff contribution (est.)",     cb = function() ns.NotifySettingsChanged("buffImpact") end },
@@ -1009,7 +1221,7 @@ local function BuildWindow()
         MakeNote(genRight, CARD_INNER_W, ry - 2,
             "/combee  •  Open settings (or /cb)\n" ..
             "/combee meter / clear  •  Damage meter controls\n" ..
-            "/combee summary  •  Preview summary popup\n" ..
+            "/combee summary / cd  •  Preview summary / cooldowns\n" ..
             "/combee timeline  •  Open last combat timeline\n" ..
             "/combee unlock / lock / reset  •  Move overlays\n" ..
             "/combee test  •  Run sample combat preview\n" ..
@@ -1018,125 +1230,269 @@ local function BuildWindow()
     end
 
     ----------------------------------------------------------------------------
-    -- TAB 2: COMBAT FEEDS (Independent Damage Feed & DoT Feed)
+    -- TAB 2: COMBAT FEEDS (Damage Feed, DoT Feed & Cooldown Feed sub-sections)
     ----------------------------------------------------------------------------
     do
-        local feedLeft, feedRight = MakeTabCards(tabPages["FEED"], "FEED")
+        local feedPage = tabPages["FEED"]
+        local feedRoot = CreateFrame("Frame", nil, feedPage)
+        feedRoot:SetAllPoints(feedPage)
+        AttachFeatureGate(feedPage, "FEED", nil, nil, feedRoot)
 
-        local ly = AddSectionHeading(feedLeft, -14, "Damage Feed")
-        ly = AddCheckList(feedLeft, ly, 22, {
-            { key = "trackOffHand",  label = "Estimate Main Hand / Off Hand" },
-            { key = "showMisses",    label = "Show misses / dodges / parries" },
-            { key = "showProcIcons", label = "Show proc alert icons" },
-            { key = "playProcSound", label = "Play subtle sound on proc" },
-        })
+        local subDefs = {
+            { key = "DAMAGE",   label = "Damage Feed" },
+            { key = "DOT",      label = "DoT Feed" },
+            { key = "COOLDOWN", label = "Cooldown Feed" },
+        }
+        local subBtns = {}
+        local subPages = {}
+        local activeFeedSub = "DAMAGE"
 
-        ly = ly - 4
-        local srcDD = MakeDropdown(feedLeft, CARD_INNER_W, "Source Tag", {
-            { value = "OFF",  label = "Off" },
-            { value = "ICON", label = "Icon" },
-            { value = "TEXT", label = "Text" },
-        }, function(val)
-            ns.db.damageSourceStyle = val
-            if ns.DotFeed then ns.DotFeed:ApplyLayout() end
-        end, 82)
-        srcDD:SetPoint("TOPLEFT", 14, ly)
-        controls.dropdowns["damageSourceStyle"] = srcDD
-        ly = ly - 27
-
-        local dirDD = MakeDropdown(feedLeft, CARD_INNER_W, "Direction", {
-            { value = "UP",   label = "Up" },
-            { value = "DOWN", label = "Down" },
-        }, function(val)
-            ns.db.direction = val
-            if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
-        end, 82)
-        dirDD:SetPoint("TOPLEFT", 14, ly)
-        controls.dropdowns["direction"] = dirDD
-        ly = ly - 27
-
-        local alignDD = MakeDropdown(feedLeft, CARD_INNER_W, "Alignment", {
-            { value = "LEFT",   label = "Left" },
-            { value = "CENTER", label = "Center" },
-            { value = "RIGHT",  label = "Right" },
-        }, function(val)
-            ns.db.align = val
-            if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
-        end, 82)
-        alignDD:SetPoint("TOPLEFT", 14, ly)
-        controls.dropdowns["align"] = alignDD
-        ly = ly - 30
-
-        AddSliderList(feedLeft, ly, 34, {
-            { key = "width",       label = "Width",              min = 120,  max = 420,  step = 10,   fmt = function(v) return v .. " px" end, on = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
-            { key = "height",      label = "Height",             min = 100,  max = 450,  step = 10,   fmt = function(v) return v .. " px" end, on = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
-            { key = "scrollSpeed", label = "Scroll Speed",       min = 20,   max = 120,  step = 4,    fmt = function(v) return v .. " px/s" end },
-            { key = "fadeTime",    label = "Fade Out Time",      min = 0.20, max = 1.50, step = 0.05, fmt = function(v) return string.format("%.2fs", v) end },
-            { key = "bgAlpha",     label = "Background Opacity", min = 0,    max = 0.8,  step = 0.05, fmt = function(v) return math.floor(v * 100 + 0.5) .. "%" end, on = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
-        })
-
-        local feedUnlockBtn = MakeUnlockButton(feedLeft, 82, 26, "feed")
-        feedUnlockBtn:SetPoint("BOTTOMLEFT", 14, 14)
-
-        local feedTestBtn = MakeButton(feedLeft, 66, 26, "Test", function()
+        local function SelectFeedSub(subKey)
             CloseDropdown()
-            if ns.Feed then ns.Feed:RunTestBurst() end
-        end)
-        feedTestBtn:SetPoint("LEFT", feedUnlockBtn, "RIGHT", 6, 0)
+            activeFeedSub = subKey
+            for k, sp in pairs(subPages) do
+                sp:SetShown(k == subKey)
+            end
+            for k, sb in pairs(subBtns) do
+                sb:SetSelected(k == subKey)
+            end
+        end
 
-        local feedResetBtn = MakeButton(feedLeft, 70, 26, "Reset Pos", function()
-            CloseDropdown()
-            if ns.Feed then ns.Feed:ResetPosition() end
-        end)
-        feedResetBtn:SetPoint("LEFT", feedTestBtn, "RIGHT", 6, 0)
+        local prevSubBtn = nil
+        for _, sd in ipairs(subDefs) do
+            local sb = MakeButton(feedRoot, 172, 24, sd.label, function()
+                SelectFeedSub(sd.key)
+            end)
+            if not prevSubBtn then
+                sb:SetPoint("TOPLEFT", feedRoot, "TOPLEFT", 0, 0)
+            else
+                sb:SetPoint("LEFT", prevSubBtn, "RIGHT", 6, 0)
+            end
+            subBtns[sd.key] = sb
+            prevSubBtn = sb
 
-        local ry = AddSectionHeading(feedRight, -14, "DoT Feed")
-        ry = AddCheckList(feedRight, ry, 25, {
-            { key = "showDotFeed", label = "Show live DoT feed", cb = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
-        })
+            local sp = CreateFrame("Frame", nil, feedRoot)
+            sp:SetPoint("TOPLEFT", feedRoot, "TOPLEFT", 0, -32)
+            sp:SetSize(528, 392)
+            sp:Hide()
+            subPages[sd.key] = sp
+        end
 
-        ry = ry - 4
-        local dotDirDD = MakeDropdown(feedRight, CARD_INNER_W, "Direction", {
-            { value = "UP",   label = "Up" },
-            { value = "DOWN", label = "Down" },
-        }, function(val)
-            ns.db.dotDirection = val
-            if ns.DotFeed then ns.DotFeed:ApplyLayout() end
-        end, 82)
-        dotDirDD:SetPoint("TOPLEFT", 14, ry)
-        controls.dropdowns["dotDirection"] = dotDirDD
-        ry = ry - 28
+        -- Sub-section 2A: Damage Feed
+        do
+            local dmgLeft, dmgRight = MakeCardPair(subPages["DAMAGE"], 392)
 
-        local dotAlignDD = MakeDropdown(feedRight, CARD_INNER_W, "Alignment", {
-            { value = "LEFT",   label = "Left" },
-            { value = "CENTER", label = "Center" },
-            { value = "RIGHT",  label = "Right" },
-        }, function(val)
-            ns.db.dotAlign = val
-            if ns.DotFeed then ns.DotFeed:ApplyLayout() end
-        end, 82)
-        dotAlignDD:SetPoint("TOPLEFT", 14, ry)
-        controls.dropdowns["dotAlign"] = dotAlignDD
-        ry = ry - 32
+            local ly = AddSectionHeading(dmgLeft, -14, "Damage Feed")
+            ly = AddCheckList(dmgLeft, ly, 23, {
+                { key = "showDamageFeed", label = "Show live damage feed",       cb = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
+                { key = "trackOffHand",   label = "Estimate Main Hand / Off Hand" },
+                { key = "showMisses",     label = "Show misses / dodges / parries" },
+                { key = "showProcIcons",  label = "Show proc alert icons" },
+                { key = "playProcSound",  label = "Play subtle sound on proc" },
+            })
 
-        ry = AddSliderList(feedRight, ry, 38, {
-            { key = "dotWidth",    label = "DoT Width",          min = 110, max = 320,  step = 8,    fmt = function(v) return v .. " px" end, on = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
-            { key = "dotHeight",   label = "DoT Height",         min = 100, max = 360,  step = 10,   fmt = function(v) return v .. " px" end, on = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
-            { key = "dotHoldTime", label = "Active Hold Time",   min = 2.0, max = 12.0, step = 0.5,  fmt = function(v) return string.format("%.1fs", v) end },
-            { key = "dotBgAlpha",  label = "Background Opacity", min = 0,   max = 0.8,  step = 0.05, fmt = function(v) return math.floor(v * 100 + 0.5) .. "%" end, on = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
-        })
+            ly = ly - 6
+            local srcDD = MakeDropdown(dmgLeft, CARD_INNER_W, "Source Tag", {
+                { value = "OFF",  label = "Off" },
+                { value = "ICON", label = "Icon" },
+                { value = "TEXT", label = "Text" },
+            }, function(val)
+                ns.db.damageSourceStyle = val
+                if ns.DotFeed then ns.DotFeed:ApplyLayout() end
+            end, 82)
+            srcDD:SetPoint("TOPLEFT", 14, ly)
+            controls.dropdowns["damageSourceStyle"] = srcDD
+            ly = ly - 34
 
-        MakeNote(feedRight, CARD_INNER_W, ry - 4,
-            "Damage Feed and DoT Feed move independently. Unlock either feed to drag it anywhere on screen, then right-click its guide box to lock.")
+            MakeNote(dmgLeft, CARD_INNER_W, ly,
+                "Scrolls direct hits, crits, misses, and procs independently from the DoT and Cooldown feeds.")
 
-        local dotUnlockBtn = MakeUnlockButton(feedRight, 111, 26, "dot")
-        dotUnlockBtn:SetPoint("BOTTOMLEFT", 14, 14)
+            local feedUnlockBtn = MakeUnlockButton(dmgLeft, 82, 26, "feed")
+            feedUnlockBtn:SetPoint("BOTTOMLEFT", 14, 14)
 
-        local dotResetBtn = MakeButton(feedRight, 111, 26, "Reset DoT Pos", function()
-            CloseDropdown()
-            if ns.DotFeed then ns.DotFeed:ResetPosition() end
-        end)
-        dotResetBtn:SetPoint("LEFT", dotUnlockBtn, "RIGHT", 8, 0)
+            local feedTestBtn = MakeButton(dmgLeft, 66, 26, "Test", function()
+                CloseDropdown()
+                if ns.Feed then ns.Feed:RunTestBurst() end
+            end)
+            feedTestBtn:SetPoint("LEFT", feedUnlockBtn, "RIGHT", 6, 0)
+
+            local feedResetBtn = MakeButton(dmgLeft, 70, 26, "Reset Pos", function()
+                CloseDropdown()
+                if ns.Feed then ns.Feed:ResetPosition() end
+            end)
+            feedResetBtn:SetPoint("LEFT", feedTestBtn, "RIGHT", 6, 0)
+
+            local ry = AddSectionHeading(dmgRight, -14, "Layout & Motion")
+
+            local dirDD = MakeDropdown(dmgRight, CARD_INNER_W, "Direction", {
+                { value = "UP",   label = "Up" },
+                { value = "DOWN", label = "Down" },
+            }, function(val)
+                ns.db.direction = val
+                if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
+            end, 82)
+            dirDD:SetPoint("TOPLEFT", 14, ry)
+            controls.dropdowns["direction"] = dirDD
+            ry = ry - 28
+
+            local alignDD = MakeDropdown(dmgRight, CARD_INNER_W, "Alignment", {
+                { value = "LEFT",   label = "Left" },
+                { value = "CENTER", label = "Center" },
+                { value = "RIGHT",  label = "Right" },
+            }, function(val)
+                ns.db.align = val
+                if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
+            end, 82)
+            alignDD:SetPoint("TOPLEFT", 14, ry)
+            controls.dropdowns["align"] = alignDD
+            ry = ry - 32
+
+            AddSliderList(dmgRight, ry, 42, {
+                { key = "scrollSpeed", label = "Scroll Speed",       min = 20,   max = 120,  step = 4,    fmt = function(v) return v .. " px/s" end },
+                { key = "fadeTime",    label = "Fade Out Time",      min = 0.20, max = 1.50, step = 0.05, fmt = function(v) return string.format("%.2fs", v) end },
+                { key = "bgAlpha",     label = "Background Opacity", min = 0,    max = 0.8,  step = 0.05, fmt = function(v) return math.floor(v * 100 + 0.5) .. "%" end, on = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
+            })
+        end
+
+        -- Sub-section 2B: DoT Feed
+        do
+            local dotLeft, dotRight = MakeCardPair(subPages["DOT"], 392)
+
+            local ly = AddSectionHeading(dotLeft, -14, "DoT Feed")
+            ly = AddCheckList(dotLeft, ly, 25, {
+                { key = "showDotFeed", label = "Show live DoT feed", cb = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
+            })
+
+            ly = ly - 8
+            ly = AddSliderList(dotLeft, ly, 38, {
+                { key = "dotHoldTime", label = "Active Hold Time", min = 2.0, max = 12.0, step = 0.5, fmt = function(v) return string.format("%.1fs", v) end },
+            })
+
+            MakeNote(dotLeft, CARD_INNER_W, ly - 4,
+                "Accumulates active damage-over-time and trap ticks in real time. Unlock to drag it independently from the Damage and Cooldown feeds, then right-click its guide box to lock.")
+
+            local dotUnlockBtn = MakeUnlockButton(dotLeft, 111, 26, "dot")
+            dotUnlockBtn:SetPoint("BOTTOMLEFT", 14, 14)
+
+            local dotResetBtn = MakeButton(dotLeft, 111, 26, "Reset DoT Pos", function()
+                CloseDropdown()
+                if ns.DotFeed then ns.DotFeed:ResetPosition() end
+            end)
+            dotResetBtn:SetPoint("LEFT", dotUnlockBtn, "RIGHT", 8, 0)
+
+            local ry = AddSectionHeading(dotRight, -14, "Layout & Styling")
+
+            local dotDirDD = MakeDropdown(dotRight, CARD_INNER_W, "Direction", {
+                { value = "UP",   label = "Up" },
+                { value = "DOWN", label = "Down" },
+            }, function(val)
+                ns.db.dotDirection = val
+                if ns.DotFeed then ns.DotFeed:ApplyLayout() end
+            end, 82)
+            dotDirDD:SetPoint("TOPLEFT", 14, ry)
+            controls.dropdowns["dotDirection"] = dotDirDD
+            ry = ry - 28
+
+            local dotAlignDD = MakeDropdown(dotRight, CARD_INNER_W, "Alignment", {
+                { value = "LEFT",   label = "Left" },
+                { value = "CENTER", label = "Center" },
+                { value = "RIGHT",  label = "Right" },
+            }, function(val)
+                ns.db.dotAlign = val
+                if ns.DotFeed then ns.DotFeed:ApplyLayout() end
+            end, 82)
+            dotAlignDD:SetPoint("TOPLEFT", 14, ry)
+            controls.dropdowns["dotAlign"] = dotAlignDD
+            ry = ry - 32
+
+            AddSliderList(dotRight, ry, 42, {
+                { key = "dotBgAlpha", label = "Background Opacity", min = 0, max = 0.8, step = 0.05, fmt = function(v) return math.floor(v * 100 + 0.5) .. "%" end, on = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
+            })
+        end
+
+        -- Sub-section 2C: Cooldown Feed
+        do
+            local cdLeft, cdRight = MakeCardPair(subPages["COOLDOWN"], 392)
+
+            local ly = AddSectionHeading(cdLeft, -14, "Cooldown Feed")
+            ly = AddCheckList(cdLeft, ly, 21, {
+                { key = "showCooldownFeed", label = "Show live cooldown feed",      cb = function() if ns.CooldownFeed then ns.CooldownFeed:ApplyLayout() end end },
+                { key = "cdShowUpcoming",   label = "Pre-show upcoming cooldowns",  cb = function() if ns.CooldownFeed then ns.CooldownFeed:RefreshUpcoming() end end },
+                { key = "cdShowIcons",      label = "Show ability icons",           cb = function() if ns.CooldownFeed then ns.CooldownFeed:ReflowActive() end end },
+                { key = "cdCombatOnly",     label = "Only announce during combat",  cb = function() if ns.CooldownFeed then ns.CooldownFeed:RefreshUpcoming() end end },
+                { key = "cdPlaySound",      label = "Play subtle chime when ready" },
+            })
+
+            ly = ly - 4
+            local cdSrcDD = MakeDropdown(cdLeft, CARD_INNER_W, "Source", ns.COOLDOWN_SOURCE_OPTIONS, function(val)
+                ns.db.cdFeedSource = val
+                if ns.CooldownFeed then ns.CooldownFeed:OnSourceChanged() end
+                O:Refresh()
+            end, 56)
+            cdSrcDD:SetPoint("TOPLEFT", 14, ly)
+            controls.dropdowns["cdFeedSource"] = cdSrcDD
+            ly = ly - 28
+
+            ly = AddSliderList(cdLeft, ly, 36, {
+                { key = "cdMinDuration", label = "Minimum Cooldown", min = 2,  max = 30,  step = 1, fmt = function(v) return v .. "s" end, on = function() if ns.CooldownFeed then ns.CooldownFeed:OnSourceChanged() end O:Refresh() end },
+                { key = "cdScrollSpeed", label = "Scroll Speed",     min = 20, max = 100, step = 4, fmt = function(v) return v .. " px/s" end },
+            })
+
+            controls.cdStatusNote = MakeNote(cdLeft, CARD_INNER_W, ly - 2,
+                "Hooks Blizzard's Cooldown Manager (Essential & Utility) and automatically falls back to all cast abilities if none are configured.")
+
+            local cdUnlockBtn = MakeUnlockButton(cdLeft, 82, 26, "cooldown")
+            cdUnlockBtn:SetPoint("BOTTOMLEFT", 14, 14)
+
+            local cdTestBtn = MakeButton(cdLeft, 66, 26, "Test", function()
+                CloseDropdown()
+                if ns.CooldownFeed then ns.CooldownFeed:RunTestBurst() end
+            end)
+            cdTestBtn:SetPoint("LEFT", cdUnlockBtn, "RIGHT", 6, 0)
+
+            local cdResetBtn = MakeButton(cdLeft, 70, 26, "Reset Pos", function()
+                CloseDropdown()
+                if ns.CooldownFeed then ns.CooldownFeed:ResetPosition() end
+            end)
+            cdResetBtn:SetPoint("LEFT", cdTestBtn, "RIGHT", 6, 0)
+
+            local ry = AddSectionHeading(cdRight, -14, "Layout & Styling")
+
+            local cdDirDD = MakeDropdown(cdRight, CARD_INNER_W, "Direction", {
+                { value = "UP",   label = "Up" },
+                { value = "DOWN", label = "Down" },
+            }, function(val)
+                ns.db.cdDirection = val
+                if ns.CooldownFeed then ns.CooldownFeed:ReflowActive() end
+            end, 82)
+            cdDirDD:SetPoint("TOPLEFT", 14, ry)
+            controls.dropdowns["cdDirection"] = cdDirDD
+            ry = ry - 28
+
+            local cdAlignDD = MakeDropdown(cdRight, CARD_INNER_W, "Alignment", {
+                { value = "LEFT",   label = "Left" },
+                { value = "CENTER", label = "Center" },
+                { value = "RIGHT",  label = "Right" },
+            }, function(val)
+                ns.db.cdAlign = val
+                if ns.CooldownFeed then ns.CooldownFeed:ReflowActive() end
+            end, 82)
+            cdAlignDD:SetPoint("TOPLEFT", 14, ry)
+            controls.dropdowns["cdAlign"] = cdAlignDD
+            ry = ry - 30
+
+            ry = AddSliderList(cdRight, ry, 38, {
+                { key = "cdUpcomingLeadTime", label = "Upcoming Lead Time", min = 2,    max = 15,   step = 1,    fmt = function(v) return v .. "s" end, on = function() if ns.CooldownFeed then ns.CooldownFeed:RefreshUpcoming() end end },
+                { key = "cdFontSize",         label = "Font Size",          min = 12,   max = 26,   step = 1,    fmt = function(v) return v .. " pt" end, on = function() if ns.CooldownFeed then ns.CooldownFeed:ReflowActive() end end },
+                { key = "cdFadeTime",         label = "Fade Out Time",      min = 0.25, max = 1.50, step = 0.05, fmt = function(v) return string.format("%.2fs", v) end },
+                { key = "cdBgAlpha",          label = "Background Opacity", min = 0,    max = 0.80, step = 0.05, fmt = function(v) return math.floor(v * 100 + 0.5) .. "%" end, on = function() if ns.CooldownFeed then ns.CooldownFeed:ApplyLayout() end end },
+            })
+
+            MakeNote(cdRight, CARD_INNER_W, ry - 4,
+                "Customize alert color under Appearance -> Colors (Cooldown Ready).")
+        end
+
+        SelectFeedSub(activeFeedSub)
     end
 
     ----------------------------------------------------------------------------
@@ -1146,20 +1502,31 @@ local function BuildWindow()
         local sumLeft, sumRight = MakeTabCards(tabPages["SUMMARY"], "SUMMARY")
 
         local ly = AddSectionHeading(sumLeft, -14, "Content & Behavior")
-        ly = AddCheckList(sumLeft, ly, 25, {
+        ly = AddCheckList(sumLeft, ly, 23, {
             { key = "summaryShowProcs",     label = "Show proc counts section",         cb = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
             { key = "summaryShowBuffs",     label = "Show buff contributions section",  cb = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
             { key = "summaryClickTimeline", label = "Click popup to open Timeline",     cb = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
+            { key = "summaryBeeAnim",       label = "Combee delivery animation" },
         })
 
-        ly = ly - 8
-        ly = AddSliderList(sumLeft, ly, 40, {
+        local beeNote = MakeText(sumLeft, 10, ns.GetTheme().dim, "LEFT", false)
+        beeNote:SetPoint("TOPLEFT", 14 + 23, ly + 2)
+        beeNote:SetWidth(CARD_INNER_W - 23)
+        beeNote:SetJustifyV("TOP")
+        beeNote:SetSpacing(2)
+        beeNote:SetText("Scoops the summary into the Damage Meter's folder on dismiss (falls back to fade if hidden).")
+        RegisterThemed(function(th)
+            beeNote:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.90)
+        end)
+
+        ly = ly - 44
+        ly = AddSliderList(sumLeft, ly, 38, {
             { key = "summaryHoldTime",     label = "Popup Timeout",       min = 2, max = ns.SUMMARY_NO_TIMEOUT, step = 1, fmt = function(v) return (v >= ns.SUMMARY_NO_TIMEOUT) and "No timeout" or (v .. "s") end },
             { key = "summaryMaxAbilities", label = "Max Abilities Shown", min = 3, max = 12, step = 1, fmt = function(v) return tostring(v) end, on = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
         })
 
         MakeNote(sumLeft, CARD_INNER_W, ly - 4,
-            "Hovering the popup pauses its fade-out timer. Right-clicking passes straight through so camera turning is never interrupted.")
+            "Hovering the popup pauses dismissal. Right-clicking passes straight through so camera turning is never interrupted.")
 
         local sumUnlockBtn = MakeUnlockButton(sumLeft, 82, 26, "summary")
         sumUnlockBtn:SetPoint("BOTTOMLEFT", 14, 14)
@@ -1220,7 +1587,7 @@ local function BuildWindow()
         })
 
         MakeNote(meterLeft, CARD_INNER_W, ly - 4,
-            "Instances default to Overall Data and remember if you pick Current Combat from the meter dropdown.\n\nUse [-] on the meter header (or the idle timer outside instances) to collapse bars to a compact titlebar.")
+            "Instances default to Overall Data and remember if you pick Current Combat from the meter folder menu.\n\nUse [-] on the meter header (or the idle timer outside instances) to collapse bars to a compact titlebar.")
 
         local resetMeterPosBtn = MakeButton(meterLeft, 111, 26, "Reset Meter Pos", function()
             CloseDropdown()
@@ -1320,19 +1687,20 @@ local function BuildWindow()
 
         ry = ry - 4
         local colorDefs = {
-            { key = "damage", label = "Physical / Default Damage" },
-            { key = "crit",   label = "Critical Hit" },
-            { key = "proc",   label = "Proc / Effect" },
-            { key = "dot",    label = "DoT Default" },
-            { key = "miss",   label = "Miss / Dodge / Parry" },
+            { key = "damage",   label = "Physical / Default Damage" },
+            { key = "crit",     label = "Critical Hit" },
+            { key = "proc",     label = "Proc / Effect" },
+            { key = "dot",      label = "DoT Default" },
+            { key = "miss",     label = "Miss / Dodge / Parry" },
+            { key = "cooldown", label = "Cooldown Ready" },
         }
         for i, cd in ipairs(colorDefs) do
             local sw = MakeColorSwatch(appRight, CARD_INNER_W, cd.label, cd.key)
-            sw:SetPoint("TOPLEFT", 14, ry - (i - 1) * 32)
+            sw:SetPoint("TOPLEFT", 14, ry - (i - 1) * 29)
             controls.swatches[cd.key] = sw
         end
 
-        MakeNote(appRight, CARD_INNER_W, ry - (#colorDefs * 32) - 8,
+        MakeNote(appRight, CARD_INNER_W, ry - (#colorDefs * 29) - 8,
             "When spell-school coloring is enabled, magical hits use their school color while physical hits use Physical / Default Damage.")
     end
 
@@ -1386,8 +1754,12 @@ function O:Refresh()
         local state, _, _, active = ns.GetFeatureState(fKey)
         gate.state = state
 
-        gate.leftCard:SetShown(active)
-        gate.rightCard:SetShown(active)
+        if gate.activeRoot then
+            gate.activeRoot:SetShown(active)
+        else
+            if gate.leftCard then gate.leftCard:SetShown(active) end
+            if gate.rightCard then gate.rightCard:SetShown(active) end
+        end
         gate.gateCard:SetShown(not active)
 
         if not active then
@@ -1417,6 +1789,18 @@ function O:Refresh()
         cb:SetChecked(db[k])
     end
 
+    if controls.checks.summaryBeeAnim then
+        local meterEnabled = ns.IsFeatureEnabled("damageMeter")
+        local meterActive = ns.IsFeatureActive("damageMeter")
+        if not meterEnabled then
+            controls.checks.summaryBeeAnim:SetDisabled(true, "Enable Live Damage Meter under General -> Global Features to use this animation.")
+        elseif not meterActive then
+            controls.checks.summaryBeeAnim:SetDisabled(true, "Reload UI (/reload) to finish enabling Live Damage Meter.")
+        else
+            controls.checks.summaryBeeAnim:SetDisabled(false, nil)
+        end
+    end
+
     for k, dd in pairs(controls.dropdowns) do
         dd:SetValue(db[k])
     end
@@ -1429,6 +1813,10 @@ function O:Refresh()
 
     for _, sw in pairs(controls.swatches) do
         sw:RefreshColor()
+    end
+
+    if controls.cdStatusNote and ns.CooldownFeed and ns.CooldownFeed.GetSourceSummary then
+        controls.cdStatusNote:SetText(ns.CooldownFeed:GetSourceSummary())
     end
 end
 

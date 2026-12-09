@@ -799,14 +799,16 @@ function BuffImpact:RecordCombatEvent(timestamp, spellName, schoolMask, isCrit, 
     if not inFight or #combatTimeline >= 4000 then return end
     local canon = CanonicalSpellName(spellName)
     local sch = ns.SafeNumber(schoolMask) or 1
+    local bucket = ClassifyBucket(canon, sch)
+    local critWeight = (bucket == "spell") and 1.5 or 2.0
     local cType = lastHostileCreatureType or RefreshCurrentTargetCreatureType()
 
     combatTimeline[#combatTimeline + 1] = {
         time = timestamp or GetTime(),
         name = canon,
-        bucket = ClassifyBucket(canon, sch),
+        bucket = bucket,
         school = sch,
-        weight = isCrit and 2.0 or 1.0,
+        weight = isCrit and critWeight or 1.0,
         isCrit = isCrit and true or false,
         isPet = isPet and true or false,
         targetType = cType,
@@ -940,7 +942,7 @@ function BuffImpact:OnAuraRemoved(auraInstanceID, now)
     end
 end
 
-function BuffImpact:ReconcilePostCombatAuras(endTime)
+function BuffImpact:ReconcilePostCombatAuras(endTime, secretAuraLedger)
     local stopT = endTime or combatEndTime or GetTime()
     local postBuffs = {}
     local sawSecret = ScanPlayerBuffs(postBuffs)
@@ -948,17 +950,28 @@ function BuffImpact:ReconcilePostCombatAuras(endTime)
 
     -- Refresh tooltip effects cleanly now that we're out of combat & reconcile still-active buffs
     for name, b in pairs(postBuffs) do
+        local ledger = (secretAuraLedger and b.instanceID) and secretAuraLedger[b.instanceID] or nil
         local rec = fightBuffs[name]
         if rec then
             if b.effects then rec.effects = b.effects end
             if not rec.icon and b.icon then rec.icon = b.icon end
+            if ledger and ledger.addedAt and rec.intervals[1] then
+                local earliest = math.max(combatStartTime, math.min(stopT, ledger.addedAt))
+                if earliest < (rec.intervals[1].start or stopT) then
+                    rec.intervals[1].start = earliest
+                end
+            end
             local lastIv = rec.intervals[#rec.intervals]
             if lastIv and (rec.hasOpenAtEnd or rec.openIdx ~= nil or (lastIv.stop and lastIv.stop > stopT - 0.5)) then
                 lastIv.stop = stopT
             end
         else
             local startT
-            if b.auraExpiration and b.auraDuration and b.auraDuration > 0 and b.auraExpiration > 0 then
+            if ledger and ledger.addedAt then
+                startT = math.max(combatStartTime, math.min(stopT, ledger.addedAt))
+            elseif ledger and ledger.refreshes and #ledger.refreshes > 0 then
+                startT = combatStartTime - 1.0
+            elseif b.auraExpiration and b.auraDuration and b.auraDuration > 0 and b.auraExpiration > 0 then
                 startT = math.max(combatStartTime - 1.0, b.auraExpiration - b.auraDuration)
             else
                 local dur = b.effects and b.effects.duration
@@ -1004,11 +1017,11 @@ function BuffImpact:NeedsPostCombatReconcile()
     return needsPostCombatReconcile == true
 end
 
-function BuffImpact:OnCombatEnd(now)
+function BuffImpact:OnCombatEnd(now, secretAuraLedger)
     if not inFight then return end
     inFight = false
     combatEndTime = now or GetTime()
-    self:ReconcilePostCombatAuras(combatEndTime)
+    self:ReconcilePostCombatAuras(combatEndTime, secretAuraLedger)
 end
 
 local function IsBuffActiveAt(rec, t)

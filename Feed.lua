@@ -6,6 +6,9 @@ ns.Feed = Feed
 local FormatNumber = ns.FormatNumber
 local ApplyFontCached = ns.UI.ApplyFontCached
 
+local FEED_WIDTH  = 220
+local FEED_HEIGHT = 220
+
 local container
 local overlay
 local pool = {}
@@ -84,7 +87,7 @@ local function LayoutRow(row)
     row.inner:ClearAllPoints()
 
     local h = math.max(row.rowHeight or 20, hasIcon and iconSize or 0)
-    local rowW = db.width or 220
+    local rowW = FEED_WIDTH
     row:SetSize(rowW, h)
 
     if align == "RIGHT" then
@@ -231,7 +234,7 @@ local function OnUpdate(_, dt)
     end
     local db = ns.db
     local speed = math.max(10, db.scrollSpeed or 48)
-    local maxTravel = math.max(40, (db.height or 220) - 10)
+    local maxTravel = math.max(40, FEED_HEIGHT - 10)
     local fadeTime = math.max(0.15, db.fadeTime or 0.55)
     local travelTime = maxTravel / speed
     local fadeStart = math.max(0.15, travelTime - fadeTime)
@@ -321,7 +324,20 @@ end
 function Feed:ApplyLayout()
     if not overlay or not ns.db then return end
     local db = ns.db
-    overlay:ApplyPosition(db.width or 220, db.height or 220, db.bgAlpha or 0)
+    overlay:ApplyPosition(FEED_WIDTH, FEED_HEIGHT, db.bgAlpha or 0)
+    if ns.IsFeatureActive("feeds") and db.showDamageFeed ~= false then
+        container:Show()
+    else
+        self:SetUnlocked(false)
+        for i = #active, 1, -1 do
+            ReleaseRow(table.remove(active, i))
+        end
+        if isUpdating then
+            isUpdating = false
+            container:SetScript("OnUpdate", nil)
+        end
+        container:Hide()
+    end
     self:ReflowActive()
 end
 
@@ -335,7 +351,7 @@ end
 
 -- Internal spawn routine: secret-value safe!
 function Feed:PushEntry(mainValue, critMark, subText, color, subColor, icon, forceIcon, sizeScale, popScale)
-    if not container or not ns.db or not ns.IsFeatureActive("feeds") then return end
+    if not container or not ns.db or not ns.IsFeatureActive("feeds") or ns.db.showDamageFeed == false then return end
     local db = ns.db
 
     local maxEntries = db.maxEntries or 18
@@ -580,15 +596,16 @@ ns.RegisterFeature({
     order = 10,
     default = true,
     label = "Combat Feeds",
-    summary = "Independent Damage & DoT feeds.",
-    description = "Independently movable scrolling damage & proc feed and live DoT accumulator feed.",
+    summary = "Damage, DoT & Cooldown scrolling feeds.",
+    description = "Independently movable scrolling Damage Feed, live DoT Feed, and Cooldown Ready Feed.",
     optionTabs = { "FEED" },
-    modules = { "Feed", "DotFeed" },
+    modules = { "Feed", "DotFeed", "CooldownFeed" },
     services = { "tracker", "buffImpact", "timeline" },
     onInit = function()
         ns.ApplyBlizzardFCTSetting()
         if ns.Feed and ns.Feed.Init then ns.Feed:Init() end
         if ns.DotFeed and ns.DotFeed.Init then ns.DotFeed:Init() end
+        if ns.CooldownFeed and ns.CooldownFeed.Init then ns.CooldownFeed:Init() end
     end,
     onSkipped = function()
         ns.RestoreBlizzardFCTIfSaved()
@@ -597,5 +614,6 @@ ns.RegisterFeature({
         ns.ApplyBlizzardFCTSetting()
         if ns.Feed and ns.Feed.SetFeatureActive then ns.Feed:SetFeatureActive(activeFlag) end
         if ns.DotFeed and ns.DotFeed.SetFeatureActive then ns.DotFeed:SetFeatureActive(activeFlag) end
+        if ns.CooldownFeed and ns.CooldownFeed.SetFeatureActive then ns.CooldownFeed:SetFeatureActive(activeFlag) end
     end,
 })

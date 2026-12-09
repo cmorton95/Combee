@@ -15,7 +15,8 @@ local HideTooltipIfDescendant = UI.HideTooltipIfDescendant
 
 local MAX_SAVED_COMBATS  = 25
 local MAX_PERSISTED_HITS = 150
-local HEADER_H           = 24
+local HEADER_H_DARK      = 28
+local HEADER_H_BLIZZ     = 34
 local ROW_H              = 19
 local ROW_STEP           = 21
 local MIN_WIDTH          = 210
@@ -34,9 +35,8 @@ local selectedHistoryID = nil
 -- Runtime state
 local win
 local header
-local segBtn
+local folderBtn
 local segLabelFS
-local segArrowFS
 local resetBtn
 local minBtn
 local clipFrame
@@ -2602,10 +2602,15 @@ IsMinimized = function()
     return (ns.db ~= nil and ns.db.meterMinimized == true) or idleAutoMinimized
 end
 
+local function GetHeaderHeight()
+    local th = ns.GetTheme()
+    return th.isBlizzard and HEADER_H_BLIZZ or HEADER_H_DARK
+end
+
 local function GetCollapsedHeight()
     local th = ns.GetTheme()
-    local edgePad = th.isBlizzard and 3 or 1
-    return HEADER_H + edgePad * 2
+    local edgePad = th.isBlizzard and 5 or 1
+    return GetHeaderHeight() + edgePad * 2
 end
 
 local function GetPreferredInstanceSegment()
@@ -2754,7 +2759,7 @@ local function EnsureSegmentMenu()
     end)
     segMenu:Hide()
     UI.AttachOutsideClickCloser(segMenu, CloseSegmentMenu, function()
-        return segBtn and segBtn:IsMouseOver()
+        return folderBtn and folderBtn:IsMouseOver()
     end)
     UI.RegisterPopupMenu(segMenu, CloseSegmentMenu)
     if UISpecialFrames then
@@ -2969,25 +2974,66 @@ end
 local function MakeHeaderIconBtn(parent, label, tooltipTitle, tooltipSub, onClick)
     local th = ns.GetTheme()
     local b = CreateFrame("Button", nil, parent)
-    b:SetSize(18, 18)
+    b:SetSize(22, 22)
     b.bg = UI.Fill(b, th.btn)
     b.edges = UI.Border(b, th.line)
-    b.lbl = UI.MakeText(b, 10, th.btnText, "CENTER", true)
+    b.lbl = UI.MakeText(b, 11, th.btnText, "CENTER", true)
     b.lbl:SetPoint("CENTER", 0, 0)
     b.lbl:SetText(label)
+    ns.EnsureBlizzButtonSkin(b, "redSquare")
 
-    function b:Paint()
+    b.isDown = false
+    function b:Paint(hovered)
         local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btn[1], cur.btn[2], cur.btn[3], 1)
-        UI.SetEdgesColor(self.edges, cur.line, 1)
-        self.lbl:SetTextColor(cur.btnText[1], cur.btnText[2], cur.btnText[3], 1)
+        local isHov = (hovered == true)
+        if self.blizzKindFn then
+            ns.EnsureBlizzButtonSkin(self, self.blizzKindFn())
+        end
+        if cur.isBlizzard then
+            local state = self.isDown and "pressed" or (isHov and "hover" or "normal")
+            local _, hasBakedGlyph = ns.PaintBlizzButtonSkin(self, state, false)
+            self.bg:SetAlpha(0)
+            UI.SetEdgesColor(self.edges, cur.line, 0)
+            if self.blizzGlyphHidesContent then
+                if self.icon then self.icon:SetShown((not hasBakedGlyph) and self.hasDarkIcon == true) end
+                if self.lbl then self.lbl:SetShown((not hasBakedGlyph) and not (self.hasDarkIcon == true)) end
+            end
+            if isHov then
+                self.lbl:SetTextColor(1.00, 0.96, 0.80, 1)
+            else
+                self.lbl:SetTextColor(cur.btnText[1], cur.btnText[2], cur.btnText[3], 1)
+            end
+            if self.iconTintByTheme and self.icon then
+                if isHov then
+                    self.icon:SetVertexColor(1.00, 0.95, 0.65, 1)
+                else
+                    self.icon:SetVertexColor(1.00, 0.86, 0.32, 1)
+                end
+            end
+        else
+            ns.PaintBlizzButtonSkin(self, "normal", false)
+            self.bg:SetAlpha(1)
+            local col = isHov and cur.btnHov or cur.btn
+            self.bg:SetColorTexture(col[1], col[2], col[3], 1)
+            UI.SetEdgesColor(self.edges, cur.line, 1)
+            if self.blizzGlyphHidesContent then
+                if self.icon then self.icon:SetShown(self.hasDarkIcon == true) end
+                if self.lbl then self.lbl:SetShown(not (self.hasDarkIcon == true)) end
+            end
+            self.lbl:SetTextColor(cur.btnText[1], cur.btnText[2], cur.btnText[3], 1)
+            if self.iconTintByTheme and self.icon then
+                if isHov then
+                    self.icon:SetVertexColor(cur.accent[1], cur.accent[2], cur.accent[3], 1)
+                else
+                    self.icon:SetVertexColor(cur.btnText[1], cur.btnText[2], cur.btnText[3], 1)
+                end
+            end
+        end
     end
 
     b:SetScript("OnEnter", function(self)
         TouchActivity()
-        local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-        if cur.isBlizzard then UI.SetEdgesColor(self.edges, cur.accent, 0.95) end
+        self:Paint(true)
         if GameTooltip then
             AnchorSmartTooltip(self)
             GameTooltip:ClearLines()
@@ -2999,12 +3045,21 @@ local function MakeHeaderIconBtn(parent, label, tooltipTitle, tooltipSub, onClic
         end
     end)
     b:SetScript("OnLeave", function(self)
-        self:Paint()
+        self.isDown = false
+        self:Paint(false)
         HideTooltipIfOwned(self)
+    end)
+    b:SetScript("OnMouseDown", function(self)
+        self.isDown = true
+        self:Paint(true)
+    end)
+    b:SetScript("OnMouseUp", function(self)
+        self.isDown = false
+        self:Paint(self:IsMouseOver())
     end)
     b:SetScript("OnClick", function(self)
         HideTooltipIfOwned(self)
-        self:Paint()
+        self:Paint(false)
         if onClick then onClick(self) end
     end)
     return b
@@ -3016,8 +3071,22 @@ ApplyMinimizedLayout = function()
     local collapsedH = GetCollapsedHeight()
     local expandedH = Clamp((ns.db and ns.db.meterHeight) or 182, MIN_HEIGHT, MAX_HEIGHT)
 
-    if minBtn and minBtn.lbl then
-        minBtn.lbl:SetText(minimized and "+" or "-")
+    if minBtn then
+        if minBtn.lbl then
+            minBtn.lbl:SetText(minimized and "+" or "-")
+        end
+        if minBtn.icon then
+            local okAtlas = ns.TrySetAtlas(
+                minBtn.icon,
+                minimized and { "NPE_ArrowUp", "Minimal_Slider_Arrow" } or { "NPE_ArrowDown" },
+                false
+            )
+            minBtn.hasDarkIcon = okAtlas
+            if okAtlas then
+                minBtn.icon:SetSize(12, 12)
+            end
+        end
+        minBtn:Paint(minBtn:IsMouseOver())
     end
     if header and header.sep then
         header.sep:SetShown(not minimized)
@@ -3101,13 +3170,21 @@ local function BuildWindow()
         StopRefreshThrottle()
         StopIdleTicker()
         HideTooltipIfDescendant(self)
+        if folderBtn then
+            if folderBtn.depositAnim then folderBtn.depositAnim:Stop() end
+            if folderBtn.depositFlashAnim then folderBtn.depositFlashAnim:Stop() end
+            if folderBtn.depositFlash then
+                folderBtn.depositFlash:SetAlpha(0)
+                folderBtn.depositFlash:Hide()
+            end
+        end
     end)
     win:SetScript("OnSizeChanged", function()
         UpdateContentScrollBounds(lastShownRowCount)
     end)
 
     header = CreateFrame("Frame", nil, win)
-    header:SetHeight(HEADER_H)
+    header:SetHeight(GetHeaderHeight())
     header:EnableMouse(true)
     header:RegisterForDrag("LeftButton")
     header.bg = UI.Fill(header, th.card, 0.92)
@@ -3139,42 +3216,101 @@ local function BuildWindow()
         end
     )
     minBtn:SetPoint("RIGHT", header, "RIGHT", -3, 0)
+    minBtn.blizzKindFn = function()
+        return IsMinimized() and "expand" or "condense"
+    end
+    minBtn.blizzGlyphHidesContent = true
+    minBtn.iconTintByTheme = true
+    minBtn.icon = minBtn:CreateTexture(nil, "ARTWORK")
+    minBtn.icon:SetSize(12, 12)
+    minBtn.icon:SetPoint("CENTER", 0, 0)
+    minBtn.icon:Hide()
 
-    resetBtn = MakeHeaderIconBtn(header, "R", "Reset Damage Data", "Clears live sessions & saved combat history", function()
+    resetBtn = MakeHeaderIconBtn(header, "", "Reset Damage Data", "Clears live sessions & saved combat history", function()
         DamageMeter:ResetAllData(true)
     end)
     resetBtn:SetPoint("RIGHT", minBtn, "LEFT", -3, 0)
+    resetBtn.lbl:Hide()
+    resetBtn.blizzKindFn = function() return "refresh" end
+    resetBtn.blizzGlyphHidesContent = true
+    resetBtn.hasDarkIcon = true
+    resetBtn.iconTintByTheme = true
+    resetBtn.icon = resetBtn:CreateTexture(nil, "ARTWORK")
+    resetBtn.icon:SetSize(13, 13)
+    resetBtn.icon:SetPoint("CENTER", 0, 0)
+    resetBtn.icon:SetTexture("Interface\\Buttons\\UI-RefreshButton")
 
-    segBtn = CreateFrame("Button", nil, header)
-    segBtn:SetPoint("TOPLEFT", header, "TOPLEFT", 3, -3)
-    segBtn:SetPoint("BOTTOMRIGHT", resetBtn, "BOTTOMLEFT", -4, 0)
-    segBtn:RegisterForDrag("LeftButton")
-    segBtn:SetScript("OnDragStart", StartDrag)
-    segBtn:SetScript("OnDragStop", StopDrag)
-    segBtn.bg = UI.Fill(segBtn, th.btn, 0.65)
+    folderBtn = MakeHeaderIconBtn(
+        header,
+        "",
+        "Combat Encounters",
+        "Switch between Current, Overall & past combats",
+        ToggleSegmentMenu
+    )
+    folderBtn:SetPoint("LEFT", header, "LEFT", 3, 0)
+    folderBtn.lbl:Hide()
+    folderBtn.blizzKindFn = function() return "folder" end
+    folderBtn.blizzGlyphHidesContent = true
+    folderBtn.hasDarkIcon = true
 
-    segArrowFS = UI.MakeText(segBtn, 10, th.dim, "RIGHT", true)
-    segArrowFS:SetPoint("RIGHT", -5, 0)
-    segArrowFS:SetText("v")
+    folderBtn.icon = folderBtn:CreateTexture(nil, "ARTWORK")
+    folderBtn.icon:SetSize(15, 15)
+    folderBtn.icon:SetPoint("CENTER", 0, 0)
+    folderBtn.icon:SetTexture("Interface\\Buttons\\UI-GuildButton-PublicNote-Up")
 
-    segLabelFS = UI.MakeText(segBtn, 11, th.text, "LEFT", true)
-    segLabelFS:SetPoint("LEFT", 6, 0)
-    segLabelFS:SetPoint("RIGHT", segArrowFS, "LEFT", -4, 0)
+    folderBtn.depositFlash = folderBtn:CreateTexture(nil, "OVERLAY")
+    folderBtn.depositFlash:SetAllPoints()
+    folderBtn.depositFlash:SetBlendMode("ADD")
+    folderBtn.depositFlash:SetColorTexture(1.00, 0.82, 0.24, 1)
+    folderBtn.depositFlash:SetAlpha(0)
+    folderBtn.depositFlash:Hide()
+
+    local depAnim = folderBtn:CreateAnimationGroup()
+    local scUp = depAnim:CreateAnimation("Scale")
+    scUp:SetOrder(1)
+    scUp:SetDuration(0.11)
+    scUp:SetScaleFrom(1, 1)
+    scUp:SetScaleTo(1.28, 1.28)
+    scUp:SetOrigin("CENTER", 0, 0)
+    scUp:SetSmoothing("OUT")
+
+    local scDn = depAnim:CreateAnimation("Scale")
+    scDn:SetOrder(2)
+    scDn:SetDuration(0.18)
+    scDn:SetScaleFrom(1.28, 1.28)
+    scDn:SetScaleTo(1, 1)
+    scDn:SetOrigin("CENTER", 0, 0)
+    scDn:SetSmoothing("IN_OUT")
+    folderBtn.depositAnim = depAnim
+
+    local flashAnim = folderBtn.depositFlash:CreateAnimationGroup()
+    local fIn = flashAnim:CreateAnimation("Alpha")
+    fIn:SetOrder(1)
+    fIn:SetDuration(0.09)
+    fIn:SetFromAlpha(0)
+    fIn:SetToAlpha(0.85)
+    fIn:SetSmoothing("OUT")
+
+    local fOut = flashAnim:CreateAnimation("Alpha")
+    fOut:SetOrder(2)
+    fOut:SetDuration(0.32)
+    fOut:SetFromAlpha(0.85)
+    fOut:SetToAlpha(0)
+    fOut:SetSmoothing("IN")
+
+    flashAnim:SetScript("OnPlay", function()
+        folderBtn.depositFlash:Show()
+    end)
+    flashAnim:SetScript("OnFinished", function()
+        folderBtn.depositFlash:SetAlpha(0)
+        folderBtn.depositFlash:Hide()
+    end)
+    folderBtn.depositFlashAnim = flashAnim
+
+    segLabelFS = UI.MakeText(header, 11, th.text, "LEFT", true)
+    segLabelFS:SetPoint("LEFT", folderBtn, "RIGHT", 6, 0)
+    segLabelFS:SetPoint("RIGHT", resetBtn, "LEFT", -6, 0)
     segLabelFS:SetText("Current Combat")
-
-    segBtn:SetScript("OnEnter", function(self)
-        TouchActivity()
-        local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 0.85)
-        segArrowFS:SetTextColor(cur.accent[1], cur.accent[2], cur.accent[3], 1)
-    end)
-    segBtn:SetScript("OnLeave", function(self)
-        local cur = ns.GetTheme()
-        self.bg:SetColorTexture(cur.btn[1], cur.btn[2], cur.btn[3], 0.55)
-        local ac = cur.isBlizzard and cur.accent or cur.dim
-        segArrowFS:SetTextColor(ac[1], ac[2], ac[3], 1)
-    end)
-    segBtn:SetScript("OnClick", ToggleSegmentMenu)
 
     clipFrame = CreateFrame("Frame", nil, win)
     clipFrame:SetClipsChildren(true)
@@ -3251,26 +3387,53 @@ function DamageMeter:ApplyTheme()
     local th = ns.GetTheme()
     ns.ApplyChrome(win, "meter")
 
-    local edgePad = th.isBlizzard and 3 or 1
-    local innerPad = th.isBlizzard and 6 or 5
+    local headerH = GetHeaderHeight()
+    local edgePad = th.isBlizzard and 5 or 1
+    local innerPad = th.isBlizzard and 7 or 5
+    local btnSize = th.isBlizzard and 24 or 22
+    local btnPad = th.isBlizzard and 5 or 3
+
+    header:SetHeight(headerH)
     header:ClearAllPoints()
     header:SetPoint("TOPLEFT", win, "TOPLEFT", edgePad, -edgePad)
     header:SetPoint("TOPRIGHT", win, "TOPRIGHT", -edgePad, -edgePad)
 
+    minBtn:SetSize(btnSize, btnSize)
+    minBtn:ClearAllPoints()
+    minBtn:SetPoint("RIGHT", header, "RIGHT", -btnPad, 0)
+
+    resetBtn:SetSize(btnSize, btnSize)
+    resetBtn:ClearAllPoints()
+    resetBtn:SetPoint("RIGHT", minBtn, "LEFT", -3, 0)
+    if resetBtn.icon then
+        resetBtn.icon:SetSize(th.isBlizzard and 13 or 14, th.isBlizzard and 13 or 14)
+    end
+
+    folderBtn:SetSize(btnSize, btnSize)
+    folderBtn:ClearAllPoints()
+    folderBtn:SetPoint("LEFT", header, "LEFT", btnPad, 0)
+    if folderBtn.icon then
+        folderBtn.icon:SetSize(th.isBlizzard and 13 or 14, th.isBlizzard and 13 or 14)
+    end
+
     clipFrame:ClearAllPoints()
-    clipFrame:SetPoint("TOPLEFT", win, "TOPLEFT", innerPad, -(HEADER_H + edgePad + 3))
+    clipFrame:SetPoint("TOPLEFT", win, "TOPLEFT", innerPad, -(headerH + edgePad + 3))
     clipFrame:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -innerPad, innerPad)
 
     resizeGrip:ClearAllPoints()
     resizeGrip:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -edgePad, edgePad)
 
-    header.bg:SetColorTexture(th.card[1], th.card[2], th.card[3], th.isBlizzard and 0.72 or 0.95)
-    header.sep:SetColorTexture(th.line[1], th.line[2], th.line[3], 0.85)
-    segBtn.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 0.55)
-    segLabelFS:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
-    local ac = th.isBlizzard and th.accent or th.dim
-    segArrowFS:SetTextColor(ac[1], ac[2], ac[3], 1)
+    if th.isBlizzard then
+        header.bg:SetColorTexture(0.14, 0.11, 0.08, 0.80)
+        header.sep:SetColorTexture(th.line[1], th.line[2], th.line[3], 0.82)
+        segLabelFS:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1)
+    else
+        header.bg:SetColorTexture(th.card[1], th.card[2], th.card[3], 0.95)
+        header.sep:SetColorTexture(th.line[1], th.line[2], th.line[3], 0.85)
+        segLabelFS:SetTextColor(th.text[1], th.text[2], th.text[3], 1)
+    end
     emptyFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.85)
+    folderBtn:Paint()
     resetBtn:Paint()
     minBtn:Paint()
     ApplyMeterOpacity()
@@ -3308,6 +3471,26 @@ function DamageMeter:ApplyVisibility()
             ApplyMinimizedLayout()
             win:Hide()
         end
+    end
+end
+
+function DamageMeter:GetDepositTarget()
+    if not ns.IsFeatureActive("damageMeter") then return nil end
+    if not win or not win:IsShown() or not folderBtn or not folderBtn:IsShown() then
+        return nil
+    end
+    return folderBtn
+end
+
+function DamageMeter:PlayDepositPulse()
+    if not folderBtn or not folderBtn:IsShown() then return end
+    if folderBtn.depositAnim then
+        folderBtn.depositAnim:Stop()
+        folderBtn.depositAnim:Play()
+    end
+    if folderBtn.depositFlashAnim then
+        folderBtn.depositFlashAnim:Stop()
+        folderBtn.depositFlashAnim:Play()
     end
 end
 
@@ -3739,7 +3922,8 @@ local function PackLocalActor(localData, guid, shortName, classFile, specIcon, t
             }
         end
     elseif total > 0 then
-        local rawSpells = ns.GetNativeSourceSpells(usedSessionID and nil or curType, usedSessionID, guid, nil)
+        local spellSessionType = (not usedSessionID) and curType or nil
+        local rawSpells = ns.GetNativeSourceSpells(spellSessionType, usedSessionID, guid, nil)
         local resolvedSpells, filteredTotal = ns.ResolveNativeCombatSpells(rawSpells, total, true)
         spells = resolvedSpells or {}
         if ns.db and ns.db.filterPetHits and rawSpells and #rawSpells > 0 then
@@ -4040,7 +4224,8 @@ function DamageMeter:OnCombatFinalized(localData)
     local t0 = (combatStartTime > 0) and combatStartTime or (GetTime() - 1.0)
     local t1 = (combatEndTime >= t0) and combatEndTime or GetTime()
     local subDur = math.max(1.0, t1 - t0)
-    local duration = GetNativeDuration(session, usedSessionID and nil or curType)
+    local durSessionType = (not usedSessionID) and curType or nil
+    local duration = GetNativeDuration(session, durSessionType)
         or (localData and localData.timeline and ns.SafeNumber(localData.timeline.duration))
         or subDur
     duration = math.max(1.0, duration)
@@ -4085,7 +4270,8 @@ function DamageMeter:OnCombatFinalized(localData)
                 sawLocal = true
                 actorRec, liveTL = PackLocalActor(localData, guid, shortName, classFile, specIcon, total, dps, duration, curType, usedSessionID)
             else
-                local rawSpells = ns.GetNativeSourceSpells(usedSessionID and nil or curType, usedSessionID, guid, creatureID)
+                local spellSessionType = (not usedSessionID) and curType or nil
+                local rawSpells = ns.GetNativeSourceSpells(spellSessionType, usedSessionID, guid, creatureID)
                 local resolvedSpells, filteredTotal = ns.ResolveNativeCombatSpells(rawSpells, total, false)
                 local spells = resolvedSpells or {}
                 if ns.db.filterPetHits and rawSpells and #rawSpells > 0 then
