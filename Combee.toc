@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: Combee
+## Notes: Scrolling combat damage & proc feed, live damage meter, post-combat summaries, and timeline viewer for WoW Forever.
+## Author: Custom
+## Version: 0.1.0
+## SavedVariables: CombeeDB
+
+Core.lua
+Feed.lua
+DotFeed.lua
+CombatSummary.lua
+BuffImpact.lua
+Timeline.lua
+DamageMeter.lua
+Tracker.lua
+Options.lua
