@@ -1,16 +1,22 @@
 local ADDON, ns = ...
 
-local CombatSummary = {}
-ns.CombatSummary = CombatSummary
+--------------------------------------------------------------------------------
+-- CombatSummary — Post-Combat Breakdown Popup & BeeDeliveryAnimator (OOP)
+--
+-- • `BeeDeliveryAnimator`: Self-contained 5-phase bezier flight & sparkle-mote
+--   animator decoupled from `DamageMeter` via narrow target/impact callbacks.
+-- • `CombatSummaryWindow`: True `self`-method OOP popup window rendering
+--   declarative sections (`damage`, `procs`, `buffs`) from finalized `report`.
+--------------------------------------------------------------------------------
 
 local FormatNumber = ns.FormatNumber
-local ApplyShadow = ns.ApplyShadow
+local ApplyShadow  = ns.ApplyShadow
 
 local SUMMARY_MAX_ROWS   = 12
 local SUMMARY_MAX_PROCS  = 6
 local SUMMARY_MAX_BUFFS  = 6
 local BUFF_SUMMARY_COLOR = ns.BUFF_COLOR
-local COMBEE_BEE_TEX     = "Interface\\AddOns\\Combee\\Media\\CombeeBee128"
+local COMBEE_BEE_TEX     = "Interface\\AddOns\\" .. ADDON .. "\\Media\\CombeeBee128"
 local BEE_SIZE           = 37
 local BEE_MOTE_POOL_SIZE = 12
 local BEE_APPEAR_DUR     = 0.24
@@ -22,59 +28,38 @@ local BEE_MOTE_COLORS    = {
     { 1.00, 0.96, 0.62 },
 }
 
-local sumAnchor
-local overlay
-local summaryFrame
-local summaryBg
-local summaryEdges
-local summaryHeader
-local summaryRows = {}
-local summaryProcHeader
-local summaryProcRows = {}
-local summaryBuffHeader
-local summaryBuffRows = {}
-local summaryClickBtn
-local summaryHintFS
-local summaryVisible = false
-local summaryUpdating = false
-local summaryHoldElapsed = 0
-local summaryContentHeight = 0
-local summaryLiftY = 0
-local lastSummaryArgs = nil
-local pendingSummaryPassthrough = false
-
--- Combee delivery animation state & widget pool (single table to stay well under Lua 5.1 upvalue cap)
-local bee = {
-    active = false,
-    phase = nil,
-    elapsed = 0,
-    totalElapsed = 0,
-    moteSpawnAcc = 0,
-    frame = nil,
-    tex = nil,
-    moteLayer = nil,
-    motes = {},
-    driver = nil,
+local SECTION_SPECS = {
+    { key = "damage", maxRows = SUMMARY_MAX_ROWS,  headerSize = 12 },
+    { key = "procs",  maxRows = SUMMARY_MAX_PROCS, headerSize = 11 },
+    { key = "buffs",  maxRows = SUMMARY_MAX_BUFFS, headerSize = 11 },
 }
 
-local function ApplySummaryRightClickPassthrough()
-    if not summaryClickBtn or not summaryClickBtn.SetPassThroughButtons then return end
-    if InCombatLockdown and InCombatLockdown() then
-        pendingSummaryPassthrough = true
-        return
-    end
-    pendingSummaryPassthrough = false
-    pcall(summaryClickBtn.SetPassThroughButtons, summaryClickBtn, "RightButton")
+local function GetUIScaleRatio(f)
+    local fs = (f and ns.SafeNumber(f:GetEffectiveScale())) or 1
+    local us = (UIParent and ns.SafeNumber(UIParent:GetEffectiveScale())) or 1
+    if us <= 0 then us = 1 end
+    if fs <= 0 then fs = us end
+    return fs / us
 end
 
-local function IsTimelineClickable()
-    return (ns.db == nil or ns.db.summaryClickTimeline ~= false)
-        and ns.IsServiceActive("timeline")
-        and not (overlay and overlay:IsUnlocked())
+local function GetFrameCenterInUISpace(f)
+    if not f then return nil, nil end
+    local rawX, rawY = f:GetCenter()
+    local cx, cy = ns.SafeNumber(rawX), ns.SafeNumber(rawY)
+    if not cx or not cy then return nil, nil end
+    local r = GetUIScaleRatio(f)
+    return cx * r, cy * r
 end
 
-local function GetSummaryOpacity()
-    return ns.Clamp((ns.db and ns.db.summaryOpacity) or 1.0, 0.15, 1.0)
+local function GetFrameRectInUISpace(f)
+    if not f then return nil end
+    local l = ns.SafeNumber(f:GetLeft())
+    local r = ns.SafeNumber(f:GetRight())
+    local t = ns.SafeNumber(f:GetTop())
+    local b = ns.SafeNumber(f:GetBottom())
+    if not l or not r or not t or not b then return nil end
+    local ratio = GetUIScaleRatio(f)
+    return l * ratio, r * ratio, t * ratio, b * ratio
 end
 
 local function CreateSummaryRow(parent)
@@ -117,62 +102,56 @@ local function CreateSummaryHeader(parent, size)
     return fs
 end
 
-local function StopSummaryUpdatingIfIdle()
-    if summaryUpdating and not summaryVisible and sumAnchor then
-        summaryUpdating = false
-        sumAnchor:SetScript("OnUpdate", nil)
+--------------------------------------------------------------------------------
+-- BeeDeliveryAnimator Class (Appear -> Suck Up Summary -> Fly -> Deposit)
+--------------------------------------------------------------------------------
+local BeeDeliveryAnimator = ns.Class("BeeDeliveryAnimator")
+ns.BeeDeliveryAnimator = BeeDeliveryAnimator
+
+function BeeDeliveryAnimator:Init(callbacks)
+    local cb = callbacks or {}
+    self.getDepositTarget  = cb.getDepositTarget
+    self.onDepositImpact   = cb.onDepositImpact
+    self.onBeginSuck       = cb.onBeginSuck
+    self.onCaptureFinished = cb.onCaptureFinished
+    self.onRestoreSummary  = cb.onRestoreSummary
+    self.getSummaryOpacity = cb.getSummaryOpacity
+
+    self.active       = false
+    self.phase        = nil
+    self.elapsed      = 0
+    self.totalElapsed = 0
+    self.moteSpawnAcc = 0
+    self.frame        = nil
+    self.tex          = nil
+    self.moteLayer    = nil
+    self.motes        = {}
+    self.driver       = nil
+    self.summaryFrame = nil
+
+    local anim = self
+    self.onUpdateFn = function(_, dt)
+        anim:OnUpdate(dt)
     end
 end
 
---------------------------------------------------------------------------------
--- Combee Delivery Animation (Appear -> Suck Up Summary -> Fly -> Deposit)
---------------------------------------------------------------------------------
-local function GetUIScaleRatio(f)
-    local fs = (f and f:GetEffectiveScale()) or 1
-    local us = (UIParent and UIParent:GetEffectiveScale()) or 1
-    if us <= 0 then us = 1 end
-    if fs <= 0 then fs = us end
-    return fs / us
+function BeeDeliveryAnimator:IsActive()
+    return self.active == true
 end
 
-local function GetFrameCenterInUISpace(f)
-    if not f then return nil, nil end
-    local cx, cy = f:GetCenter()
-    if not cx or not cy then return nil, nil end
-    local r = GetUIScaleRatio(f)
-    return cx * r, cy * r
+function BeeDeliveryAnimator:GetPhase()
+    return self.phase
 end
 
-local function GetFrameRectInUISpace(f)
-    if not f then return nil end
-    local l, r, t, b = f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom()
-    if not l or not r or not t or not b then return nil end
-    local ratio = GetUIScaleRatio(f)
-    return l * ratio, r * ratio, t * ratio, b * ratio
-end
-
-local function CanPlayBeeDelivery()
+function BeeDeliveryAnimator:ResolveTarget()
     if not ns.db or ns.db.summaryBeeAnim == false then return false, nil end
-    if not ns.IsFeatureActive("damageMeter") then return false, nil end
-    if not ns.DamageMeter or not ns.DamageMeter.GetDepositTarget then return false, nil end
-    local target = ns.DamageMeter:GetDepositTarget()
+    local target = self.getDepositTarget and self.getDepositTarget() or nil
     if not target then return false, nil end
     return true, target
 end
 
-local function RestoreSummaryGeometry()
-    if not summaryFrame or not sumAnchor then return end
-    summaryFrame:SetScale(1)
-    summaryFrame:ClearAllPoints()
-    summaryFrame:SetPoint("TOPLEFT", sumAnchor, "TOPLEFT", 0, summaryLiftY or 0)
-    summaryFrame:SetPoint("TOPRIGHT", sumAnchor, "TOPRIGHT", 0, summaryLiftY or 0)
-    if summaryContentHeight and summaryContentHeight > 0 then
-        summaryFrame:SetHeight(summaryContentHeight)
-    end
-end
-
-local function EnsureBeeWidgets()
-    if bee.frame then return end
+function BeeDeliveryAnimator:EnsureWidgets()
+    if self.frame then return end
 
     local ml = CreateFrame("Frame", nil, UIParent)
     ml:SetAllPoints(UIParent)
@@ -180,14 +159,14 @@ local function EnsureBeeWidgets()
     ml:SetFrameLevel(55)
     ml:EnableMouse(false)
     ml:Hide()
-    bee.moteLayer = ml
+    self.moteLayer = ml
 
     for i = 1, BEE_MOTE_POOL_SIZE do
         local tex = ml:CreateTexture(nil, "OVERLAY")
         tex:SetTexture("Interface\\Buttons\\WHITE8x8")
         tex:SetSize(4, 4)
         tex:Hide()
-        bee.motes[i] = { tex = tex, active = false }
+        self.motes[i] = { tex = tex, active = false }
     end
 
     local f = CreateFrame("Frame", nil, UIParent)
@@ -200,26 +179,24 @@ local function EnsureBeeWidgets()
     local t = f:CreateTexture(nil, "ARTWORK")
     t:SetAllPoints()
     t:SetTexture(COMBEE_BEE_TEX)
-    bee.frame = f
-    bee.tex = t
-
-    local drv = CreateFrame("Frame")
-    bee.driver = drv
+    self.frame = f
+    self.tex = t
+    self.driver = CreateFrame("Frame")
 end
 
-local function ClearBeeMotes()
-    for i = 1, #bee.motes do
-        local m = bee.motes[i]
+function BeeDeliveryAnimator:ClearMotes()
+    for i = 1, #self.motes do
+        local m = self.motes[i]
         m.active = false
         if m.tex then m.tex:Hide() end
     end
-    if bee.moteLayer then bee.moteLayer:Hide() end
+    if self.moteLayer then self.moteLayer:Hide() end
 end
 
-local function SpawnBeeMote(mode, x0, y0, x1, y1, vx, vy, dur, size)
-    if not bee.moteLayer then return end
-    for i = 1, #bee.motes do
-        local m = bee.motes[i]
+function BeeDeliveryAnimator:SpawnMote(mode, x0, y0, x1, y1, vx, vy, dur, size)
+    if not self.moteLayer then return end
+    for i = 1, #self.motes do
+        local m = self.motes[i]
         if not m.active then
             local col = BEE_MOTE_COLORS[((i - 1) % #BEE_MOTE_COLORS) + 1]
             m.active = true
@@ -233,19 +210,19 @@ local function SpawnBeeMote(mode, x0, y0, x1, y1, vx, vy, dur, size)
             m.tex:SetColorTexture(col[1], col[2], col[3], 1)
             m.tex:SetSize(m.baseSize, m.baseSize)
             m.tex:ClearAllPoints()
-            m.tex:SetPoint("CENTER", bee.moteLayer, "BOTTOMLEFT", x0, y0)
+            m.tex:SetPoint("CENTER", self.moteLayer, "BOTTOMLEFT", x0, y0)
             m.tex:SetAlpha(0.95)
             m.tex:Show()
-            bee.moteLayer:Show()
+            self.moteLayer:Show()
             return
         end
     end
 end
 
-local function UpdateBeeMotes(dt)
+function BeeDeliveryAnimator:UpdateMotes(dt)
     local anyAlive = false
-    for i = 1, #bee.motes do
-        local m = bee.motes[i]
+    for i = 1, #self.motes do
+        local m = self.motes[i]
         if m.active then
             m.age = m.age + dt
             if m.age >= m.dur then
@@ -270,270 +247,62 @@ local function UpdateBeeMotes(dt)
                 end
                 m.tex:SetSize(sz, sz)
                 m.tex:ClearAllPoints()
-                m.tex:SetPoint("CENTER", bee.moteLayer, "BOTTOMLEFT", px, py)
+                m.tex:SetPoint("CENTER", self.moteLayer, "BOTTOMLEFT", px, py)
                 m.tex:SetAlpha(ns.Clamp(a, 0, 1))
             end
         end
     end
-    if not anyAlive and bee.moteLayer then
-        bee.moteLayer:Hide()
+    if not anyAlive and self.moteLayer then
+        self.moteLayer:Hide()
     end
     return anyAlive
 end
 
-local function SetBeeTransform(x, y, scale, alpha, rotRad, facingRight)
-    if not bee.frame or not bee.tex then return end
+function BeeDeliveryAnimator:SetTransform(x, y, scale, alpha, rotRad, facingRight)
+    if not self.frame or not self.tex then return end
     local s = ns.Clamp(scale or 1, 0.08, 2.0)
     local sz = BEE_SIZE * s
-    bee.frame:SetSize(sz, sz)
-    bee.frame:ClearAllPoints()
-    bee.frame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x, y)
-    bee.frame:SetAlpha(ns.Clamp(alpha or 1, 0, 1))
+    self.frame:SetSize(sz, sz)
+    self.frame:ClearAllPoints()
+    self.frame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x, y)
+    self.frame:SetAlpha(ns.Clamp(alpha or 1, 0, 1))
     if facingRight then
-        bee.tex:SetTexCoord(1, 0, 0, 1)
+        self.tex:SetTexCoord(1, 0, 0, 1)
     else
-        bee.tex:SetTexCoord(0, 1, 0, 1)
+        self.tex:SetTexCoord(0, 1, 0, 1)
     end
-    if bee.tex.SetRotation then
-        bee.tex:SetRotation(rotRad or 0)
-    end
-end
-
-local function StopBeeAnimation(restoreSummaryVisible)
-    if not bee.active then return end
-    bee.active = false
-    bee.phase = nil
-    bee.elapsed = 0
-    bee.totalElapsed = 0
-    bee.moteSpawnAcc = 0
-    if bee.driver then
-        bee.driver:SetScript("OnUpdate", nil)
-    end
-    if bee.frame then
-        bee.frame:Hide()
-        bee.frame:SetAlpha(1)
-        if bee.tex and bee.tex.SetRotation then
-            bee.tex:SetRotation(0)
-        end
-    end
-    ClearBeeMotes()
-    RestoreSummaryGeometry()
-    if restoreSummaryVisible and summaryVisible and summaryFrame then
-        summaryFrame:SetAlpha(GetSummaryOpacity())
-        summaryFrame:Show()
-        if summaryClickBtn then summaryClickBtn:SetShown(IsTimelineClickable()) end
+    if self.tex.SetRotation then
+        self.tex:SetRotation(rotRad or 0)
     end
 end
 
-local function FinishSummaryCapture()
-    summaryVisible = false
-    summaryHoldElapsed = 0
-    lastSummaryArgs = nil
-    if summaryClickBtn then summaryClickBtn:Hide() end
-    if summaryHintFS then summaryHintFS:Hide() end
-    RestoreSummaryGeometry()
-    if summaryFrame then
-        summaryFrame:Hide()
-        summaryFrame:SetAlpha(1)
+function BeeDeliveryAnimator:Stop(restoreSummaryVisible)
+    if not self.active then return end
+    self.active = false
+    self.phase = nil
+    self.elapsed = 0
+    self.totalElapsed = 0
+    self.moteSpawnAcc = 0
+    self.summaryFrame = nil
+    if self.driver then
+        self.driver:SetScript("OnUpdate", nil)
     end
-    StopSummaryUpdatingIfIdle()
-end
-
-local function OnBeeUpdate(_, dt)
-    if not bee.active then
-        if bee.driver then bee.driver:SetScript("OnUpdate", nil) end
-        return
+    if self.frame then
+        self.frame:Hide()
+        self.frame:SetAlpha(1)
+        if self.tex and self.tex.SetRotation then
+            self.tex:SetRotation(0)
+        end
     end
-    if dt > 0.08 then dt = 0.08 end
-    bee.elapsed = bee.elapsed + dt
-    bee.totalElapsed = bee.totalElapsed + dt
-    local motesAlive = UpdateBeeMotes(dt)
-
-    if bee.phase == "APPEAR" then
-        if not summaryVisible or not summaryFrame or not summaryFrame:IsShown() then
-            StopBeeAnimation(false)
-            return
-        end
-        local u = ns.Clamp(bee.elapsed / BEE_APPEAR_DUR, 0, 1)
-        local scale
-        if u < 0.70 then
-            local k = u / 0.70
-            scale = 0.20 + (1.12 - 0.20) * (1 - (1 - k) * (1 - k))
-        else
-            local k = (u - 0.70) / 0.30
-            scale = 1.12 - 0.12 * (k * k * (3 - 2 * k))
-        end
-        local alpha = ns.Clamp(u / 0.45, 0, 1)
-        local riseY = (1 - u) * -10
-        bee.curX = bee.spawnX
-        bee.curY = bee.spawnY + riseY
-        SetBeeTransform(bee.curX, bee.curY, scale, alpha, 0.08 * (1 - u), false)
-
-        if bee.elapsed >= BEE_APPEAR_DUR then
-            bee.phase = "SUCK"
-            bee.elapsed = 0
-            if summaryClickBtn then summaryClickBtn:Hide() end
-            if summaryHintFS then summaryHintFS:Hide() end
-            summaryFrame:SetWidth(bee.sumW)
-            summaryFrame:SetHeight(bee.sumH)
-
-            -- Spawn 8 golden pixel motes across the summary card pulled into the bee
-            local w = math.max(20, bee.sumRight - bee.sumLeft)
-            local h = math.max(20, bee.sumTop - bee.sumBottom)
-            local mxDest = bee.spawnX - 6
-            local myDest = bee.spawnY + 2
-            for i = 1, 8 do
-                local fx = ((i - 0.5) / 8)
-                local fy = (((i * 3) % 7) + 0.5) / 7
-                local sx = bee.sumLeft + w * (0.08 + 0.80 * fx)
-                local sy = bee.sumBottom + h * (0.12 + 0.80 * fy)
-                SpawnBeeMote("SUCK", sx, sy, mxDest, myDest, 0, 0, 0.28 + (i % 3) * 0.06, (i % 2 == 0) and 5 or 4)
-            end
-        end
-
-    elseif bee.phase == "SUCK" then
-        local u = ns.Clamp(bee.elapsed / BEE_SUCK_DUR, 0, 1)
-        local e = u * u * (2.2 - 1.2 * u)
-        local sScale = ns.Clamp(1.0 - e * 0.94, 0.06, 1.0)
-        local baseAlpha = GetSummaryOpacity()
-
-        if summaryFrame and summaryFrame:IsShown() then
-            summaryFrame:SetScale(sScale)
-            summaryFrame:ClearAllPoints()
-            summaryFrame:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", bee.anchorX / sScale, bee.anchorY / sScale)
-            if u > 0.70 then
-                summaryFrame:SetAlpha(baseAlpha * ns.Clamp(1 - (u - 0.70) / 0.30, 0, 1))
-            else
-                summaryFrame:SetAlpha(baseAlpha)
-            end
-        end
-
-        local pulse = 1.0 + math.sin(u * math.pi) * 0.16
-        local leanRot = -0.15 * math.sin(u * math.pi)
-        local jitX = math.sin(bee.elapsed * 54) * 1.2
-        local jitY = math.cos(bee.elapsed * 48) * 1.2
-        bee.curX = bee.spawnX + jitX
-        bee.curY = bee.spawnY + jitY
-        SetBeeTransform(bee.curX, bee.curY, pulse, 1, leanRot, false)
-
-        if bee.elapsed >= BEE_SUCK_DUR then
-            FinishSummaryCapture()
-            local ok, targetBtn = CanPlayBeeDelivery()
-            local tx, ty
-            if ok and targetBtn then
-                tx, ty = GetFrameCenterInUISpace(targetBtn)
-            end
-            if ok and tx and ty then
-                bee.startX = bee.spawnX
-                bee.startY = bee.spawnY
-                bee.endX = tx
-                bee.endY = ty
-                local dx = tx - bee.startX
-                local dy = ty - bee.startY
-                local dist = math.sqrt(dx * dx + dy * dy)
-                bee.flightDur = ns.Clamp(0.46 + (dist / 1450), 0.50, 0.90)
-                bee.facingRight = (dx > 10)
-                bee.moteSpawnAcc = 0
-                bee.phase = "FLY"
-                bee.elapsed = 0
-            else
-                -- Meter hidden right as slurp finished: poof gently in place
-                bee.endX = bee.spawnX
-                bee.endY = bee.spawnY
-                bee.facingRight = false
-                bee.phase = "DEPOSIT"
-                bee.elapsed = 0
-            end
-        end
-
-    elseif bee.phase == "FLY" then
-        -- Track target live in case the player drags the Damage Meter mid-flight
-        local ok, targetBtn = CanPlayBeeDelivery()
-        if ok and targetBtn then
-            local tx, ty = GetFrameCenterInUISpace(targetBtn)
-            if tx and ty then
-                bee.endX = tx
-                bee.endY = ty
-            end
-        end
-
-        local u = ns.Clamp(bee.elapsed / bee.flightDur, 0, 1)
-        local t = u * u * (3 - 2 * u)
-        local inv = 1 - t
-
-        local dx = bee.endX - bee.startX
-        local dy = bee.endY - bee.startY
-        local dist = math.sqrt(dx * dx + dy * dy)
-        local arcDip = ns.Clamp(dist * 0.25, 36, 125)
-        local ctrlX = (bee.startX + bee.endX) * 0.5
-        local ctrlY = math.max(26, math.min(bee.startY, bee.endY) - arcDip)
-
-        local bx = inv * inv * bee.startX + 2 * inv * t * ctrlX + t * t * bee.endX
-        local by = inv * inv * bee.startY + 2 * inv * t * ctrlY + t * t * bee.endY
-        local bob = math.sin(bee.totalElapsed * 26) * 3.5 * math.sin(t * math.pi)
-        by = by + bob
-
-        -- Subtle pitch along flight tangent
-        local tanX = 2 * inv * (ctrlX - bee.startX) + 2 * t * (bee.endX - ctrlX)
-        local tanY = 2 * inv * (ctrlY - bee.startY) + 2 * t * (bee.endY - ctrlY)
-        local rot
-        if bee.facingRight then
-            rot = ns.Clamp(math.atan(tanY / math.max(24, tanX)) * 0.45, -0.36, 0.36)
-        else
-            rot = ns.Clamp(-math.atan(tanY / math.max(24, -tanX)) * 0.45, -0.36, 0.36)
-        end
-
-        bee.curX = bx
-        bee.curY = by
-        SetBeeTransform(bx, by, 1.0, 1.0, rot, bee.facingRight)
-
-        -- Pixel-y golden sparkle trail behind the bee
-        bee.moteSpawnAcc = bee.moteSpawnAcc + dt
-        if bee.moteSpawnAcc >= 0.042 then
-            bee.moteSpawnAcc = bee.moteSpawnAcc - 0.042
-            local trailDir = bee.facingRight and -1 or 1
-            local ox = bx + trailDir * 11 + (math.random() - 0.5) * 5
-            local oy = by - 2 + (math.random() - 0.5) * 6
-            SpawnBeeMote("TRAIL", ox, oy, ox, oy, trailDir * (14 + math.random() * 14), (math.random() - 0.5) * 14, 0.34, (math.random() < 0.45) and 5 or 4)
-        end
-
-        if bee.elapsed >= bee.flightDur then
-            if ok and ns.DamageMeter and ns.DamageMeter.PlayDepositPulse then
-                ns.DamageMeter:PlayDepositPulse()
-            end
-            for i = 1, 5 do
-                local ang = ((i - 1) / 5) * (math.pi * 2) + 0.35
-                local spd = 24 + (i % 2) * 12
-                SpawnBeeMote("TRAIL", bee.endX, bee.endY, bee.endX, bee.endY, math.cos(ang) * spd, math.sin(ang) * spd + 10, 0.34, 4)
-            end
-            bee.phase = "DEPOSIT"
-            bee.elapsed = 0
-        end
-
-    elseif bee.phase == "DEPOSIT" then
-        local u = ns.Clamp(bee.elapsed / BEE_DEPOSIT_DUR, 0, 1)
-        local e = u * u
-        local scale = 1.0 - e * 0.78
-        local alpha = 1.0 - e
-        local diveRot = (bee.facingRight and -0.45 or 0.45) * e
-        SetBeeTransform(bee.endX, bee.endY - e * 6, scale, alpha, diveRot, bee.facingRight)
-
-        if bee.elapsed >= BEE_DEPOSIT_DUR then
-            bee.frame:Hide()
-            bee.phase = "TRAIL_ONLY"
-            bee.elapsed = 0
-        end
-
-    elseif bee.phase == "TRAIL_ONLY" then
-        if not motesAlive then
-            StopBeeAnimation(false)
-        end
+    self:ClearMotes()
+    if self.onRestoreSummary then
+        self.onRestoreSummary(restoreSummaryVisible == true)
     end
 end
 
-local function StartBeeDelivery()
-    if bee.active then return true end
-    local ok, targetBtn = CanPlayBeeDelivery()
+function BeeDeliveryAnimator:Start(summaryFrame, contentHeight)
+    if self.active then return true end
+    local ok, targetBtn = self:ResolveTarget()
     if not ok or not targetBtn or not summaryFrame or not summaryFrame:IsShown() then
         return false
     end
@@ -544,76 +313,400 @@ local function StartBeeDelivery()
         return false
     end
 
-    EnsureBeeWidgets()
-    ClearBeeMotes()
+    self:EnsureWidgets()
+    self:ClearMotes()
 
-    bee.active = true
-    bee.phase = "APPEAR"
-    bee.elapsed = 0
-    bee.totalElapsed = 0
-    bee.moteSpawnAcc = 0
-    bee.sumLeft, bee.sumRight, bee.sumTop, bee.sumBottom = sL, sR, sT, sB
-    bee.sumW = math.max(120, summaryFrame:GetWidth() or (ns.db and ns.db.summaryWidth) or 228)
-    bee.sumH = math.max(44, summaryContentHeight or summaryFrame:GetHeight() or 120)
-    bee.anchorX = sR
-    bee.anchorY = sB
-    bee.spawnX = sR + 6
-    bee.spawnY = sB + 6
-    bee.curX = bee.spawnX
-    bee.curY = bee.spawnY
-    bee.endX = tX
-    bee.endY = tY
-    bee.facingRight = false
+    self.active = true
+    self.phase = "APPEAR"
+    self.elapsed = 0
+    self.totalElapsed = 0
+    self.moteSpawnAcc = 0
+    self.summaryFrame = summaryFrame
+    self.sumLeft, self.sumRight, self.sumTop, self.sumBottom = sL, sR, sT, sB
+    self.sumW = math.max(120, summaryFrame:GetWidth() or (ns.db and ns.db.summaryWidth) or 228)
+    self.sumH = math.max(44, contentHeight or summaryFrame:GetHeight() or 120)
+    self.anchorX = sR
+    self.anchorY = sB
+    self.spawnX = sR + 6
+    self.spawnY = sB + 6
+    self.curX = self.spawnX
+    self.curY = self.spawnY
+    self.endX = tX
+    self.endY = tY
+    self.facingRight = false
 
-    SetBeeTransform(bee.spawnX, bee.spawnY - 10, 0.20, 0, 0.08, false)
-    bee.frame:Show()
-    bee.driver:SetScript("OnUpdate", OnBeeUpdate)
+    self:SetTransform(self.spawnX, self.spawnY - 10, 0.20, 0, 0.08, false)
+    self.frame:Show()
+    self.driver:SetScript("OnUpdate", self.onUpdateFn)
     return true
 end
 
-function CombatSummary:Hide()
-    StopBeeAnimation(false)
-    summaryVisible = false
-    summaryHoldElapsed = 0
-    summaryContentHeight = 0
-    lastSummaryArgs = nil
-    if summaryClickBtn then summaryClickBtn:Hide() end
-    if summaryHintFS then summaryHintFS:Hide() end
-    if summaryFrame then
-        summaryFrame:Hide()
-        summaryFrame:SetAlpha(1)
+function BeeDeliveryAnimator:OnUpdate(dt)
+    if not self.active then
+        if self.driver then self.driver:SetScript("OnUpdate", nil) end
+        return
     end
-    StopSummaryUpdatingIfIdle()
+    if dt > 0.08 then dt = 0.08 end
+    self.elapsed = self.elapsed + dt
+    self.totalElapsed = self.totalElapsed + dt
+    local motesAlive = self:UpdateMotes(dt)
+    local sumFrame = self.summaryFrame
+
+    if self.phase == "APPEAR" then
+        if not sumFrame or not sumFrame:IsShown() then
+            self:Stop(false)
+            return
+        end
+        local u = ns.Clamp(self.elapsed / BEE_APPEAR_DUR, 0, 1)
+        local scale
+        if u < 0.70 then
+            local k = u / 0.70
+            scale = 0.20 + (1.12 - 0.20) * (1 - (1 - k) * (1 - k))
+        else
+            local k = (u - 0.70) / 0.30
+            scale = 1.12 - 0.12 * (k * k * (3 - 2 * k))
+        end
+        local alpha = ns.Clamp(u / 0.45, 0, 1)
+        local riseY = (1 - u) * -10
+        self.curX = self.spawnX
+        self.curY = self.spawnY + riseY
+        self:SetTransform(self.curX, self.curY, scale, alpha, 0.08 * (1 - u), false)
+
+        if self.elapsed >= BEE_APPEAR_DUR then
+            self.phase = "SUCK"
+            self.elapsed = 0
+            if self.onBeginSuck then self.onBeginSuck() end
+            sumFrame:SetWidth(self.sumW)
+            sumFrame:SetHeight(self.sumH)
+
+            local w = math.max(20, self.sumRight - self.sumLeft)
+            local h = math.max(20, self.sumTop - self.sumBottom)
+            local mxDest = self.spawnX - 6
+            local myDest = self.spawnY + 2
+            for i = 1, 8 do
+                local fx = ((i - 0.5) / 8)
+                local fy = (((i * 3) % 7) + 0.5) / 7
+                local sx = self.sumLeft + w * (0.08 + 0.80 * fx)
+                local sy = self.sumBottom + h * (0.12 + 0.80 * fy)
+                self:SpawnMote("SUCK", sx, sy, mxDest, myDest, 0, 0, 0.28 + (i % 3) * 0.06, (i % 2 == 0) and 5 or 4)
+            end
+        end
+
+    elseif self.phase == "SUCK" then
+        local u = ns.Clamp(self.elapsed / BEE_SUCK_DUR, 0, 1)
+        local e = u * u * (2.2 - 1.2 * u)
+        local sScale = ns.Clamp(1.0 - e * 0.94, 0.06, 1.0)
+        local baseAlpha = self.getSummaryOpacity and self.getSummaryOpacity() or 1.0
+
+        if sumFrame and sumFrame:IsShown() then
+            sumFrame:SetScale(sScale)
+            sumFrame:ClearAllPoints()
+            sumFrame:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", self.anchorX / sScale, self.anchorY / sScale)
+            if u > 0.70 then
+                sumFrame:SetAlpha(baseAlpha * ns.Clamp(1 - (u - 0.70) / 0.30, 0, 1))
+            else
+                sumFrame:SetAlpha(baseAlpha)
+            end
+        end
+
+        local pulse = 1.0 + math.sin(u * math.pi) * 0.16
+        local leanRot = -0.15 * math.sin(u * math.pi)
+        local jitX = math.sin(self.elapsed * 54) * 1.2
+        local jitY = math.cos(self.elapsed * 48) * 1.2
+        self.curX = self.spawnX + jitX
+        self.curY = self.spawnY + jitY
+        self:SetTransform(self.curX, self.curY, pulse, 1, leanRot, false)
+
+        if self.elapsed >= BEE_SUCK_DUR then
+            if self.onCaptureFinished then self.onCaptureFinished() end
+            local ok, targetBtn = self:ResolveTarget()
+            local tx, ty
+            if ok and targetBtn then
+                tx, ty = GetFrameCenterInUISpace(targetBtn)
+            end
+            if ok and tx and ty then
+                self.startX = self.spawnX
+                self.startY = self.spawnY
+                self.endX = tx
+                self.endY = ty
+                local dx = tx - self.startX
+                local dy = ty - self.startY
+                local dist = math.sqrt(dx * dx + dy * dy)
+                self.flightDur = ns.Clamp(0.46 + (dist / 1450), 0.50, 0.90)
+                self.facingRight = (dx > 10)
+                self.moteSpawnAcc = 0
+                self.phase = "FLY"
+                self.elapsed = 0
+            else
+                self.endX = self.spawnX
+                self.endY = self.spawnY
+                self.facingRight = false
+                self.phase = "DEPOSIT"
+                self.elapsed = 0
+            end
+        end
+
+    elseif self.phase == "FLY" then
+        local ok, targetBtn = self:ResolveTarget()
+        if ok and targetBtn then
+            local tx, ty = GetFrameCenterInUISpace(targetBtn)
+            if tx and ty then
+                self.endX = tx
+                self.endY = ty
+            end
+        end
+
+        local u = ns.Clamp(self.elapsed / self.flightDur, 0, 1)
+        local t = u * u * (3 - 2 * u)
+        local inv = 1 - t
+
+        local dx = self.endX - self.startX
+        local dy = self.endY - self.startY
+        local dist = math.sqrt(dx * dx + dy * dy)
+        local arcDip = ns.Clamp(dist * 0.25, 36, 125)
+        local ctrlX = (self.startX + self.endX) * 0.5
+        local ctrlY = math.max(26, math.min(self.startY, self.endY) - arcDip)
+
+        local bx = inv * inv * self.startX + 2 * inv * t * ctrlX + t * t * self.endX
+        local by = inv * inv * self.startY + 2 * inv * t * ctrlY + t * t * self.endY
+        local bob = math.sin(self.totalElapsed * 26) * 3.5 * math.sin(t * math.pi)
+        by = by + bob
+
+        local tanX = 2 * inv * (ctrlX - self.startX) + 2 * t * (self.endX - ctrlX)
+        local tanY = 2 * inv * (ctrlY - self.startY) + 2 * t * (self.endY - ctrlY)
+        local rot
+        if self.facingRight then
+            rot = ns.Clamp(math.atan(tanY / math.max(24, tanX)) * 0.45, -0.36, 0.36)
+        else
+            rot = ns.Clamp(-math.atan(tanY / math.max(24, -tanX)) * 0.45, -0.36, 0.36)
+        end
+
+        self.curX = bx
+        self.curY = by
+        self:SetTransform(bx, by, 1.0, 1.0, rot, self.facingRight)
+
+        self.moteSpawnAcc = self.moteSpawnAcc + dt
+        if self.moteSpawnAcc >= 0.042 then
+            self.moteSpawnAcc = self.moteSpawnAcc - 0.042
+            local trailDir = self.facingRight and -1 or 1
+            local ox = bx + trailDir * 11 + (math.random() - 0.5) * 5
+            local oy = by - 2 + (math.random() - 0.5) * 6
+            self:SpawnMote("TRAIL", ox, oy, ox, oy, trailDir * (14 + math.random() * 14), (math.random() - 0.5) * 14, 0.34, (math.random() < 0.45) and 5 or 4)
+        end
+
+        if self.elapsed >= self.flightDur then
+            if ok and self.onDepositImpact then
+                self.onDepositImpact()
+            end
+            for i = 1, 5 do
+                local ang = ((i - 1) / 5) * (math.pi * 2) + 0.35
+                local spd = 24 + (i % 2) * 12
+                self:SpawnMote("TRAIL", self.endX, self.endY, self.endX, self.endY, math.cos(ang) * spd, math.sin(ang) * spd + 10, 0.34, 4)
+            end
+            self.phase = "DEPOSIT"
+            self.elapsed = 0
+        end
+
+    elseif self.phase == "DEPOSIT" then
+        local u = ns.Clamp(self.elapsed / BEE_DEPOSIT_DUR, 0, 1)
+        local e = u * u
+        local scale = 1.0 - e * 0.78
+        local alpha = 1.0 - e
+        local diveRot = (self.facingRight and -0.45 or 0.45) * e
+        self:SetTransform(self.endX, self.endY - e * 6, scale, alpha, diveRot, self.facingRight)
+
+        if self.elapsed >= BEE_DEPOSIT_DUR then
+            self.frame:Hide()
+            self.phase = "TRAIL_ONLY"
+            self.elapsed = 0
+        end
+
+    elseif self.phase == "TRAIL_ONLY" then
+        if not motesAlive then
+            self:Stop(false)
+        end
+    end
 end
 
-local function IsCursorHoveringSummary()
-    if not summaryVisible or not summaryFrame or not summaryFrame:IsShown() then return false end
-    if overlay and overlay:IsUnlocked() then return false end
-    if IsMouselooking and IsMouselooking() then return false end
+--------------------------------------------------------------------------------
+-- CombatSummaryWindow Class (Zero File-Level Singleton Aliases)
+--------------------------------------------------------------------------------
+local CombatSummaryWindow = ns.Class("CombatSummaryWindow")
+ns.CombatSummaryWindow = CombatSummaryWindow
 
-    local left = summaryFrame:GetLeft()
-    local right = summaryFrame:GetRight()
-    local top = summaryFrame:GetTop()
-    local bottom = summaryFrame:GetBottom()
+function CombatSummaryWindow:Init()
+    self.ui = {
+        sumAnchor       = nil,
+        overlay         = nil,
+        summaryFrame    = nil,
+        summaryBg       = nil,
+        summaryEdges    = nil,
+        sections        = {}, -- [sectionKey] = { header = FontString, rows = {} }
+        summaryClickBtn = nil,
+        summaryHintFS   = nil,
+    }
+    self.rt = {
+        summaryVisible            = false,
+        summaryUpdating           = false,
+        summaryHoldElapsed        = 0,
+        summaryContentHeight      = 0,
+        summaryLiftY              = 0,
+        lastSummaryArgs           = nil,
+        pendingSummaryPassthrough = false,
+    }
+
+    local win = self
+    self.onUpdateFn = function(_, dt)
+        win:OnSummaryUpdate(dt)
+    end
+    self.beeAnimator = BeeDeliveryAnimator:New({
+        getDepositTarget = function()
+            if ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.GetDepositTarget then
+                return ns.DamageMeter:GetDepositTarget()
+            end
+            return nil
+        end,
+        onDepositImpact = function()
+            if ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.PlayDepositPulse then
+                ns.DamageMeter:PlayDepositPulse()
+            end
+        end,
+        onBeginSuck = function()
+            if win.ui.summaryClickBtn then win.ui.summaryClickBtn:Hide() end
+            if win.ui.summaryHintFS then win.ui.summaryHintFS:Hide() end
+        end,
+        onCaptureFinished = function()
+            win:FinishSummaryCapture()
+        end,
+        onRestoreSummary = function(restoreVisible)
+            win:RestoreSummaryGeometry()
+            if restoreVisible and win.rt.summaryVisible and win.ui.summaryFrame then
+                win.ui.summaryFrame:SetAlpha(win:GetSummaryOpacity())
+                win.ui.summaryFrame:Show()
+                if win.ui.summaryClickBtn then
+                    win.ui.summaryClickBtn:SetShown(win:IsTimelineClickable())
+                end
+            end
+        end,
+        getSummaryOpacity = function()
+            return win:GetSummaryOpacity()
+        end,
+    })
+end
+
+function CombatSummaryWindow:ApplyRightClickPassthrough()
+    local btn = self.ui.summaryClickBtn
+    if not btn or not btn.SetPassThroughButtons then return end
+    if ns.IsInCombatLockdown() then
+        self.rt.pendingSummaryPassthrough = true
+        return
+    end
+    self.rt.pendingSummaryPassthrough = false
+    pcall(btn.SetPassThroughButtons, btn, "RightButton")
+end
+
+function CombatSummaryWindow:IsTimelineClickable()
+    return (ns.db == nil or ns.db.summaryClickTimeline ~= false)
+        and ns.IsServiceActive("timeline")
+        and not (self.ui.overlay and self.ui.overlay:IsUnlocked())
+end
+
+function CombatSummaryWindow:GetSummaryOpacity()
+    return ns.Clamp((ns.db and ns.db.summaryOpacity) or 1.0, 0.15, 1.0)
+end
+
+function CombatSummaryWindow:StopUpdatingIfIdle()
+    if self.rt.summaryUpdating and not self.rt.summaryVisible and self.ui.sumAnchor then
+        self.rt.summaryUpdating = false
+        self.ui.sumAnchor:SetScript("OnUpdate", nil)
+    end
+end
+
+function CombatSummaryWindow:EnsureUpdating()
+    if not self.rt.summaryUpdating and self.ui.sumAnchor and self.rt.summaryVisible then
+        self.rt.summaryUpdating = true
+        self.ui.sumAnchor:SetScript("OnUpdate", self.onUpdateFn)
+    end
+end
+
+function CombatSummaryWindow:RestoreSummaryGeometry()
+    local frame, anchor = self.ui.summaryFrame, self.ui.sumAnchor
+    if not frame or not anchor then return end
+    local liftY = self.rt.summaryLiftY or 0
+    frame:SetScale(1)
+    frame:ClearAllPoints()
+    frame:SetPoint("TOPLEFT", anchor, "TOPLEFT", 0, liftY)
+    frame:SetPoint("TOPRIGHT", anchor, "TOPRIGHT", 0, liftY)
+    if self.rt.summaryContentHeight and self.rt.summaryContentHeight > 0 then
+        frame:SetHeight(self.rt.summaryContentHeight)
+    end
+end
+
+function CombatSummaryWindow:FinishSummaryCapture()
+    self.rt.summaryVisible = false
+    self.rt.summaryHoldElapsed = 0
+    self.rt.lastSummaryArgs = nil
+    if self.ui.summaryClickBtn then self.ui.summaryClickBtn:Hide() end
+    if self.ui.summaryHintFS then self.ui.summaryHintFS:Hide() end
+    self:RestoreSummaryGeometry()
+    if self.ui.summaryFrame then
+        self.ui.summaryFrame:Hide()
+        self.ui.summaryFrame:SetAlpha(1)
+    end
+    self:StopUpdatingIfIdle()
+end
+
+function CombatSummaryWindow:Hide()
+    self.beeAnimator:Stop(false)
+    self.rt.summaryVisible = false
+    self.rt.summaryHoldElapsed = 0
+    self.rt.summaryContentHeight = 0
+    self.rt.lastSummaryArgs = nil
+    if self.ui.summaryClickBtn then self.ui.summaryClickBtn:Hide() end
+    if self.ui.summaryHintFS then self.ui.summaryHintFS:Hide() end
+    if self.ui.summaryFrame then
+        self.ui.summaryFrame:Hide()
+        self.ui.summaryFrame:SetAlpha(1)
+    end
+    self:StopUpdatingIfIdle()
+end
+
+function CombatSummaryWindow:IsCursorHovering()
+    local frame = self.ui.summaryFrame
+    if not self.rt.summaryVisible or not frame or not frame:IsShown() then return false end
+    if self.ui.overlay and self.ui.overlay:IsUnlocked() then return false end
+    if IsMouselooking then
+        local okM, looking = pcall(IsMouselooking)
+        if okM and ns.SafeBool(looking) then return false end
+    end
+
+    local left   = ns.SafeNumber(frame:GetLeft())
+    local right  = ns.SafeNumber(frame:GetRight())
+    local top    = ns.SafeNumber(frame:GetTop())
+    local bottom = ns.SafeNumber(frame:GetBottom())
     if not left or not right or not top or not bottom then return false end
 
-    local h = math.max(summaryContentHeight or 40, 40)
+    local h = math.max(self.rt.summaryContentHeight or 40, 40)
     if h > (top - bottom) then
         bottom = top - h
     end
 
-    local scale = summaryFrame:GetEffectiveScale()
+    local scale = ns.SafeNumber(frame:GetEffectiveScale())
     if not scale or scale <= 0 then scale = 1 end
-    local cx, cy = GetCursorPosition()
+    local rawX, rawY = GetCursorPosition()
+    local cx = ns.SafeNumber(rawX)
+    local cy = ns.SafeNumber(rawY)
+    if not cx or not cy then return false end
     cx = cx / scale
     cy = cy / scale
 
     return cx >= left and cx <= right and cy >= bottom and cy <= top
 end
 
-local function OnSummaryUpdate(_, dt)
-    if not summaryVisible or not summaryFrame or not summaryFrame:IsShown() then
-        StopSummaryUpdatingIfIdle()
+function CombatSummaryWindow:OnSummaryUpdate(dt)
+    local frame = self.ui.summaryFrame
+    if not self.rt.summaryVisible or not frame or not frame:IsShown() then
+        self:StopUpdatingIfIdle()
         return
     end
 
@@ -622,58 +715,55 @@ local function OnSummaryUpdate(_, dt)
     local noTimeout = (rawHold <= 0) or (rawHold >= ns.SUMMARY_NO_TIMEOUT)
     local hold = math.max(2.0, rawHold)
     local fade = 0.80
-    local baseAlpha = GetSummaryOpacity()
-    local canClickTL = IsTimelineClickable()
-    if bee.active then
-        if bee.phase == "APPEAR" and IsCursorHoveringSummary() then
-            StopBeeAnimation(true)
-            if not noTimeout and summaryHoldElapsed > math.max(0.15, hold - 1.5) then
-                summaryHoldElapsed = math.max(0.15, hold - 1.5)
+    local baseAlpha = self:GetSummaryOpacity()
+    local canClickTL = self:IsTimelineClickable()
+
+    if self.beeAnimator:IsActive() then
+        if self.beeAnimator:GetPhase() == "APPEAR" and self:IsCursorHovering() then
+            self.beeAnimator:Stop(true)
+            if not noTimeout and self.rt.summaryHoldElapsed > math.max(0.15, hold - 1.5) then
+                self.rt.summaryHoldElapsed = math.max(0.15, hold - 1.5)
             end
-            summaryFrame:SetAlpha(baseAlpha)
-            if summaryHintFS then summaryHintFS:SetShown(canClickTL) end
+            frame:SetAlpha(baseAlpha)
+            if self.ui.summaryHintFS then self.ui.summaryHintFS:SetShown(canClickTL) end
         end
         return
     end
 
-    local hovering = IsCursorHoveringSummary()
-
-    if hovering then
-        if not noTimeout and summaryHoldElapsed > math.max(0.15, hold - 1.5) then
-            summaryHoldElapsed = math.max(0.15, hold - 1.5)
+    if self:IsCursorHovering() then
+        if not noTimeout and self.rt.summaryHoldElapsed > math.max(0.15, hold - 1.5) then
+            self.rt.summaryHoldElapsed = math.max(0.15, hold - 1.5)
         end
-        summaryFrame:SetAlpha(baseAlpha)
-        if summaryHintFS then summaryHintFS:SetShown(canClickTL) end
+        frame:SetAlpha(baseAlpha)
+        if self.ui.summaryHintFS then self.ui.summaryHintFS:SetShown(canClickTL) end
     else
-        if summaryHintFS then summaryHintFS:Hide() end
-        summaryHoldElapsed = summaryHoldElapsed + dt
-        if summaryHoldElapsed < 0.15 then
-            summaryFrame:SetAlpha((summaryHoldElapsed / 0.15) * baseAlpha)
+        if self.ui.summaryHintFS then self.ui.summaryHintFS:Hide() end
+        self.rt.summaryHoldElapsed = self.rt.summaryHoldElapsed + dt
+        if self.rt.summaryHoldElapsed < 0.15 then
+            frame:SetAlpha((self.rt.summaryHoldElapsed / 0.15) * baseAlpha)
         elseif noTimeout then
-            summaryFrame:SetAlpha(baseAlpha)
-        elseif summaryHoldElapsed > hold then
-            if StartBeeDelivery() then
+            frame:SetAlpha(baseAlpha)
+        elseif self.rt.summaryHoldElapsed > hold then
+            if self.beeAnimator:Start(frame, self.rt.summaryContentHeight) then
                 return
             end
-            if summaryHoldElapsed > (hold + fade) then
-                CombatSummary:Hide()
+            if self.rt.summaryHoldElapsed > (hold + fade) then
+                self:Hide()
             else
-                summaryFrame:SetAlpha(math.max(0, 1 - ((summaryHoldElapsed - hold) / fade)) * baseAlpha)
+                frame:SetAlpha(math.max(0, 1 - ((self.rt.summaryHoldElapsed - hold) / fade)) * baseAlpha)
             end
         else
-            summaryFrame:SetAlpha(baseAlpha)
+            frame:SetAlpha(baseAlpha)
         end
     end
 end
 
-local function EnsureSummaryUpdating()
-    if not summaryUpdating and sumAnchor and summaryVisible then
-        summaryUpdating = true
-        sumAnchor:SetScript("OnUpdate", OnSummaryUpdate)
-    end
-end
+function CombatSummaryWindow:RenderSection(sectionKey, maxShown, items, y, padX, opts)
+    local sec = self.ui.sections[sectionKey]
+    if not sec then return y end
+    local headerFS, rowPool = sec.header, sec.rows
+    local maxPool = #rowPool
 
-local function RenderSummarySection(headerFS, rowPool, maxPool, maxShown, items, y, padX, opts)
     if not items or #items == 0 or maxShown <= 0 then
         headerFS:Hide()
         for i = 1, maxPool do
@@ -683,8 +773,8 @@ local function RenderSummarySection(headerFS, rowPool, maxPool, maxShown, items,
     end
 
     headerFS:ClearAllPoints()
-    headerFS:SetPoint("TOPLEFT", summaryFrame, "TOPLEFT", padX, y)
-    headerFS:SetPoint("TOPRIGHT", summaryFrame, "TOPRIGHT", -padX, y)
+    headerFS:SetPoint("TOPLEFT", self.ui.summaryFrame, "TOPLEFT", padX, y)
+    headerFS:SetPoint("TOPRIGHT", self.ui.summaryFrame, "TOPRIGHT", -padX, y)
     headerFS:SetFont(opts.fontPath, opts.headerSize, opts.outlineFlag)
     ApplyShadow(headerFS, opts.shadow)
     headerFS:SetTextColor(opts.headerColor[1], opts.headerColor[2], opts.headerColor[3], 0.95)
@@ -701,8 +791,8 @@ local function RenderSummarySection(headerFS, rowPool, maxPool, maxShown, items,
             local col, valStr, frac = opts.describeEntry(entry)
 
             sr:ClearAllPoints()
-            sr:SetPoint("TOPLEFT", summaryFrame, "TOPLEFT", padX, y)
-            sr:SetPoint("TOPRIGHT", summaryFrame, "TOPRIGHT", -padX, y)
+            sr:SetPoint("TOPLEFT", self.ui.summaryFrame, "TOPLEFT", padX, y)
+            sr:SetPoint("TOPRIGHT", self.ui.summaryFrame, "TOPRIGHT", -padX, y)
             sr:SetHeight(opts.rowH)
 
             sr.bar:SetWidth(math.max(2, math.floor(opts.totalW * frac + 0.5)))
@@ -743,15 +833,16 @@ local function RenderSummarySection(headerFS, rowPool, maxPool, maxShown, items,
     return y
 end
 
-local function PaintSummaryBackdrop()
-    if not summaryFrame or not summaryBg or not summaryEdges or not ns.db then return end
+function CombatSummaryWindow:PaintBackdrop()
+    local ui = self.ui
+    if not ui.summaryFrame or not ui.summaryBg or not ui.summaryEdges or not ns.db then return end
     local th = ns.GetTheme()
     local bgAlpha = ns.Clamp(ns.db.summaryBgAlpha or 0, 0, 0.96)
-    summaryBg:SetColorTexture(th.bg[1], th.bg[2], th.bg[3], bgAlpha)
-    ns.UI.SetEdgesColor(summaryEdges, th.line, bgAlpha > 0.05 and math.min(0.95, bgAlpha + 0.15) or 0)
+    ui.summaryBg:SetColorTexture(th.bg[1], th.bg[2], th.bg[3], bgAlpha)
+    ns.UI.SetEdgesColor(ui.summaryEdges, th.line, bgAlpha > 0.05 and math.min(0.95, bgAlpha + 0.15) or 0)
 end
 
-local function RenderSummaryContents(entries, grandTotal, procEntries, buffEntries)
+function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, buffEntries)
     local db = ns.db
     local th = ns.GetTheme()
     local fontPath = ns.GetFontPath()
@@ -763,7 +854,7 @@ local function RenderSummaryContents(entries, grandTotal, procEntries, buffEntri
     local hasCardBg = (db.summaryBgAlpha or 0) > 0.05
     local padX = hasCardBg and 8 or 0
     local padTop = hasCardBg and -8 or 0
-    local outerW = math.max(160, sumAnchor:GetWidth())
+    local outerW = math.max(160, self.ui.sumAnchor:GetWidth())
     local innerW = math.max(120, outerW - padX * 2)
     local maxAbilities = ns.Clamp(db.summaryMaxAbilities or 8, 3, SUMMARY_MAX_ROWS)
 
@@ -771,43 +862,43 @@ local function RenderSummaryContents(entries, grandTotal, procEntries, buffEntri
     local hasProcs = (db.summaryShowProcs ~= false) and type(procEntries) == "table" and #procEntries > 0
     local hasBuffs = db.showBuffImpact and (db.summaryShowBuffs ~= false) and type(buffEntries) == "table" and #buffEntries > 0
 
-    PaintSummaryBackdrop()
+    self:PaintBackdrop()
 
     local y = padTop
     local sharedOpts = {
-        fontPath = fontPath,
+        fontPath    = fontPath,
         outlineFlag = outlineFlag,
-        shadow = db.shadow,
+        shadow      = db.shadow,
         rowFontSize = rowFontSize,
-        headerSize = headerSize,
-        rowH = rowH,
-        iconSize = iconSize,
-        totalW = innerW,
+        headerSize  = headerSize,
+        rowH        = rowH,
+        iconSize    = iconSize,
+        totalW      = innerW,
     }
 
     if hasDmg then
         local topVal = math.max(1, entries[1].total or grandTotal)
         sharedOpts.headerColor = th.accent
-        sharedOpts.headerText = "Combat  |cffffffff" .. FormatNumber(grandTotal) .. "|r"
+        sharedOpts.headerText = "Combat  |cffffffff" .. (FormatNumber(grandTotal) or "0") .. "|r"
         sharedOpts.defaultName = "Attack"
         sharedOpts.barAlpha = 0.17
         sharedOpts.describeEntry = function(e)
             local pct = math.floor((e.total / grandTotal) * 100 + 0.5)
             local frac = ns.Clamp(e.total / topVal, 0.04, 1)
-            local col = (db.colorBySchool and e.school and e.school > 1) and ns.GetSchoolColor(e.school) or db.colors.damage
-            return col, string.format("%s |cff9aa3ad%d%%|r", FormatNumber(e.total), pct), frac
+            local col = ns.ResolveSchoolColor(e.school, db.colors.damage)
+            return col, string.format("%s |cff9aa3ad%d%%|r", FormatNumber(e.total) or "0", pct), frac
         end
-        y = RenderSummarySection(summaryHeader, summaryRows, SUMMARY_MAX_ROWS, maxAbilities, entries, y, padX, sharedOpts)
+        y = self:RenderSection("damage", maxAbilities, entries, y, padX, sharedOpts)
     else
-        RenderSummarySection(summaryHeader, summaryRows, SUMMARY_MAX_ROWS, 0, nil, y, padX, sharedOpts)
+        self:RenderSection("damage", 0, nil, y, padX, sharedOpts)
     end
 
     if hasProcs then
         if hasDmg then y = y - 7 end
         local procCol = (db.colors and db.colors.proc) or ns.DEFAULTS.colors.proc
         local totalProcs = 0
-        for _, pe in ipairs(procEntries) do
-            totalProcs = totalProcs + (pe.count or 0)
+        for i = 1, #procEntries do
+            totalProcs = totalProcs + (procEntries[i].count or 0)
         end
         local topCount = math.max(1, procEntries[1].count or 1)
         sharedOpts.headerColor = procCol
@@ -818,24 +909,24 @@ local function RenderSummaryContents(entries, grandTotal, procEntries, buffEntri
             local c = pe.count or 1
             return procCol, "x" .. tostring(c), ns.Clamp(c / topCount, 0.08, 1)
         end
-        y = RenderSummarySection(summaryProcHeader, summaryProcRows, SUMMARY_MAX_PROCS, SUMMARY_MAX_PROCS, procEntries, y, padX, sharedOpts)
+        y = self:RenderSection("procs", SUMMARY_MAX_PROCS, procEntries, y, padX, sharedOpts)
     else
-        RenderSummarySection(summaryProcHeader, summaryProcRows, SUMMARY_MAX_PROCS, 0, nil, y, padX, sharedOpts)
+        self:RenderSection("procs", 0, nil, y, padX, sharedOpts)
     end
 
     if hasBuffs then
         if hasDmg or hasProcs then y = y - 7 end
         local totalBuffDmg = 0
-        for _, be in ipairs(buffEntries) do
-            totalBuffDmg = totalBuffDmg + (be.total or 0)
+        for i = 1, #buffEntries do
+            totalBuffDmg = totalBuffDmg + (buffEntries[i].total or 0)
         end
         local topBuff = math.max(1, buffEntries[1].total or 1)
         sharedOpts.headerColor = BUFF_SUMMARY_COLOR
         if grandTotal and grandTotal > 0 then
             local totalBuffPct = math.floor((totalBuffDmg / grandTotal) * 100 + 0.5)
-            sharedOpts.headerText = string.format("Buffs (est.)  |cffffffff~%s|r |cff9aa3ad%d%%|r", FormatNumber(totalBuffDmg), totalBuffPct)
+            sharedOpts.headerText = string.format("Buffs (est.)  |cffffffff~%s|r |cff9aa3ad%d%%|r", FormatNumber(totalBuffDmg) or "0", totalBuffPct)
         else
-            sharedOpts.headerText = "Buffs (est.)  |cffffffff~" .. FormatNumber(totalBuffDmg) .. "|r"
+            sharedOpts.headerText = "Buffs (est.)  |cffffffff~" .. (FormatNumber(totalBuffDmg) or "0") .. "|r"
         end
         sharedOpts.defaultName = "Buff"
         sharedOpts.barAlpha = 0.15
@@ -844,163 +935,170 @@ local function RenderSummaryContents(entries, grandTotal, procEntries, buffEntri
             local frac = ns.Clamp(math.max(1, bt) / topBuff, 0.08, 1)
             if grandTotal and grandTotal > 0 then
                 local bPct = math.floor((bt / grandTotal) * 100 + 0.5)
-                return BUFF_SUMMARY_COLOR, string.format("~%s |cff9aa3ad%d%%|r", FormatNumber(bt), bPct), frac
+                return BUFF_SUMMARY_COLOR, string.format("~%s |cff9aa3ad%d%%|r", FormatNumber(bt) or "0", bPct), frac
             end
-            return BUFF_SUMMARY_COLOR, "~" .. FormatNumber(bt), frac
+            return BUFF_SUMMARY_COLOR, "~" .. (FormatNumber(bt) or "0"), frac
         end
-        y = RenderSummarySection(summaryBuffHeader, summaryBuffRows, SUMMARY_MAX_BUFFS, SUMMARY_MAX_BUFFS, buffEntries, y, padX, sharedOpts)
+        y = self:RenderSection("buffs", SUMMARY_MAX_BUFFS, buffEntries, y, padX, sharedOpts)
     else
-        RenderSummarySection(summaryBuffHeader, summaryBuffRows, SUMMARY_MAX_BUFFS, 0, nil, y, padX, sharedOpts)
+        self:RenderSection("buffs", 0, nil, y, padX, sharedOpts)
     end
 
-    if summaryHintFS then
-        summaryHintFS:ClearAllPoints()
-        summaryHintFS:SetPoint("TOPLEFT", summaryFrame, "TOPLEFT", padX + 2, y - 3)
-        summaryHintFS:SetFont(fontPath, math.max(9, rowFontSize - 2), outlineFlag)
-        summaryHintFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.90)
-        ApplyShadow(summaryHintFS, db.shadow)
+    if self.ui.summaryHintFS then
+        self.ui.summaryHintFS:ClearAllPoints()
+        self.ui.summaryHintFS:SetPoint("TOPLEFT", self.ui.summaryFrame, "TOPLEFT", padX + 2, y - 3)
+        self.ui.summaryHintFS:SetFont(fontPath, math.max(9, rowFontSize - 2), outlineFlag)
+        self.ui.summaryHintFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.90)
+        ApplyShadow(self.ui.summaryHintFS, db.shadow)
     end
 
     local padBottom = hasCardBg and 22 or 18
-    summaryContentHeight = math.max(44, -y + padBottom)
+    self.rt.summaryContentHeight = math.max(44, -y + padBottom)
 
-    local cTop = sumAnchor and sumAnchor:GetTop()
+    local cTop = self.ui.sumAnchor and ns.SafeNumber(self.ui.sumAnchor:GetTop()) or nil
     local liftY = 0
-    if cTop and (cTop - summaryContentHeight) < 14 then
-        liftY = math.min(360, 14 - (cTop - summaryContentHeight))
+    if cTop and (cTop - self.rt.summaryContentHeight) < 14 then
+        liftY = math.min(360, 14 - (cTop - self.rt.summaryContentHeight))
     end
-    summaryLiftY = liftY
-    summaryFrame:SetScale(1)
-    summaryFrame:ClearAllPoints()
-    summaryFrame:SetPoint("TOPLEFT", sumAnchor, "TOPLEFT", 0, liftY)
-    summaryFrame:SetPoint("TOPRIGHT", sumAnchor, "TOPRIGHT", 0, liftY)
-    summaryFrame:SetHeight(summaryContentHeight)
+    self.rt.summaryLiftY = liftY
+    self:RestoreSummaryGeometry()
 
-    if summaryClickBtn then
-        summaryClickBtn:SetHeight(summaryContentHeight)
-        summaryClickBtn:SetShown(summaryVisible and IsTimelineClickable())
+    if self.ui.summaryClickBtn then
+        self.ui.summaryClickBtn:SetHeight(self.rt.summaryContentHeight)
+        self.ui.summaryClickBtn:SetShown(self.rt.summaryVisible and self:IsTimelineClickable())
     end
 end
 
-function CombatSummary:Init()
-    overlay = ns.UI.CreateMovableOverlay({
-        key = "summary",
-        featureKey = "combatSummary",
-        frameName = "CombeeSummaryFrame",
-        hasBg = false,
+function CombatSummaryWindow:Bootstrap()
+    local win = self
+    local ui = self.ui
+
+    ui.overlay = ns.UI.CreateMovableOverlay({
+        key              = "summary",
+        featureKey       = "combatSummary",
+        frameName        = "CombeeSummaryFrame",
+        hasBg            = false,
         guideLevelOffset = 10,
-        guideText = "Combat Summary Popup\n|cffffd27aDrag to move  •  Right-click to lock|r",
-        fillColor = { 0.46, 0.34, 0.10 },
-        fillAlpha = 0.25,
-        borderColor = { 1.00, 0.78, 0.30 },
-        borderAlpha = 0.85,
-        textColor = { 1.00, 0.93, 0.75, 0.96 },
-        lockMsg = "Combat Summary popup locked.",
-        dbKeys = { point = "summaryPoint", relPoint = "summaryRelPoint", x = "summaryX", y = "summaryY" },
-        onUnlockChanged = function(unlocked)
+        guideText        = "Combat Summary Popup\n|cffffd27aDrag to move  •  Right-click to lock|r",
+        fillColor        = { 0.46, 0.34, 0.10 },
+        fillAlpha        = 0.25,
+        borderColor      = { 1.00, 0.78, 0.30 },
+        borderAlpha      = 0.85,
+        textColor        = { 1.00, 0.93, 0.75, 0.96 },
+        lockMsg          = "Combat Summary popup locked.",
+        dbKeys           = { point = "summaryPoint", relPoint = "summaryRelPoint", x = "summaryX", y = "summaryY" },
+        onUnlockChanged  = function(unlocked)
             if unlocked then
-                self:Hide()
+                win:Hide()
             end
-            self:ApplyLayout()
+            win:ApplyLayout()
         end,
-        onResetPosition = function() self:ApplyLayout() end,
+        onResetPosition  = function() win:ApplyLayout() end,
     })
-    sumAnchor = overlay.frame
+    ui.sumAnchor = ui.overlay.frame
 
-    summaryFrame = CreateFrame("Frame", nil, sumAnchor)
-    summaryFrame:SetPoint("TOPLEFT", sumAnchor, "TOPLEFT", 0, 0)
-    summaryFrame:SetPoint("TOPRIGHT", sumAnchor, "TOPRIGHT", 0, 0)
-    summaryFrame:SetHeight(160)
-    summaryFrame:EnableMouse(false)
-    summaryFrame:Hide()
+    ui.summaryFrame = CreateFrame("Frame", nil, ui.sumAnchor)
+    ui.summaryFrame:SetPoint("TOPLEFT", ui.sumAnchor, "TOPLEFT", 0, 0)
+    ui.summaryFrame:SetPoint("TOPRIGHT", ui.sumAnchor, "TOPRIGHT", 0, 0)
+    ui.summaryFrame:SetHeight(160)
+    ui.summaryFrame:EnableMouse(false)
+    ui.summaryFrame:Hide()
 
-    summaryBg = summaryFrame:CreateTexture(nil, "BACKGROUND", nil, -2)
-    summaryBg:SetAllPoints()
-    summaryEdges = ns.UI.Border(summaryFrame, ns.GetTheme().line, 0)
+    ui.summaryBg = ui.summaryFrame:CreateTexture(nil, "BACKGROUND", nil, -2)
+    ui.summaryBg:SetAllPoints()
+    ui.summaryEdges = ns.UI.Border(ui.summaryFrame, ns.GetTheme().line, 0)
 
-    summaryHeader = CreateSummaryHeader(summaryFrame, 12)
-    for i = 1, SUMMARY_MAX_ROWS do
-        summaryRows[i] = CreateSummaryRow(summaryFrame)
+    for s = 1, #SECTION_SPECS do
+        local spec = SECTION_SPECS[s]
+        local rows = {}
+        local header = CreateSummaryHeader(ui.summaryFrame, spec.headerSize)
+        for i = 1, spec.maxRows do
+            rows[i] = CreateSummaryRow(ui.summaryFrame)
+        end
+        ui.sections[spec.key] = { header = header, rows = rows }
     end
 
-    summaryProcHeader = CreateSummaryHeader(summaryFrame, 11)
-    for i = 1, SUMMARY_MAX_PROCS do
-        summaryProcRows[i] = CreateSummaryRow(summaryFrame)
-    end
+    ui.summaryHintFS = ui.summaryFrame:CreateFontString(nil, "OVERLAY")
+    ui.summaryHintFS:SetFont(ns.GetFontPath(), 10, ns.GetOutlineFlag())
+    ui.summaryHintFS:SetJustifyH("LEFT")
+    ui.summaryHintFS:SetText("Click for timeline")
+    ui.summaryHintFS:Hide()
 
-    summaryBuffHeader = CreateSummaryHeader(summaryFrame, 11)
-    for i = 1, SUMMARY_MAX_BUFFS do
-        summaryBuffRows[i] = CreateSummaryRow(summaryFrame)
-    end
-
-    summaryHintFS = summaryFrame:CreateFontString(nil, "OVERLAY")
-    summaryHintFS:SetFont(ns.GetFontPath(), 10, ns.GetOutlineFlag())
-    summaryHintFS:SetJustifyH("LEFT")
-    summaryHintFS:SetText("Click for timeline")
-    summaryHintFS:Hide()
-
-    summaryClickBtn = CreateFrame("Button", nil, summaryFrame)
-    summaryClickBtn:SetPoint("TOPLEFT", summaryFrame, "TOPLEFT", 0, 0)
-    summaryClickBtn:SetPoint("TOPRIGHT", summaryFrame, "TOPRIGHT", 0, 0)
-    summaryClickBtn:SetHeight(100)
-    summaryClickBtn:RegisterForClicks("LeftButtonUp")
-    ApplySummaryRightClickPassthrough()
-    summaryClickBtn:SetScript("OnClick", function()
-        if not IsTimelineClickable() then return end
+    ui.summaryClickBtn = CreateFrame("Button", nil, ui.summaryFrame)
+    ui.summaryClickBtn:SetPoint("TOPLEFT", ui.summaryFrame, "TOPLEFT", 0, 0)
+    ui.summaryClickBtn:SetPoint("TOPRIGHT", ui.summaryFrame, "TOPRIGHT", 0, 0)
+    ui.summaryClickBtn:SetHeight(100)
+    ui.summaryClickBtn:RegisterForClicks("LeftButtonUp")
+    self:ApplyRightClickPassthrough()
+    ui.summaryClickBtn:SetScript("OnClick", function()
+        if not win:IsTimelineClickable() then return end
         if ns.Timeline and ns.Timeline.Open then
             ns.Timeline:Open()
         end
     end)
-    summaryClickBtn:Hide()
+    ui.summaryClickBtn:Hide()
 
     self:ApplyLayout()
 end
 
-function CombatSummary:ApplyLayout()
-    if not overlay or not ns.db then return end
+function CombatSummaryWindow:ApplyLayout()
+    local ui = self.ui
+    if not ui.overlay or not ns.db then return end
     local db = ns.db
 
-    overlay:ApplyPosition(db.summaryWidth or 228, 190)
+    ui.overlay:ApplyPosition(db.summaryWidth or 228, 190)
 
     if ns.IsFeatureActive("combatSummary") then
-        sumAnchor:Show()
+        ui.sumAnchor:Show()
     else
-        sumAnchor:Hide()
+        ui.sumAnchor:Hide()
     end
 
-    PaintSummaryBackdrop()
+    self:PaintBackdrop()
 
-    if summaryVisible and lastSummaryArgs and not (bee.active and bee.phase == "SUCK") then
-        RenderSummaryContents(lastSummaryArgs[1], lastSummaryArgs[2], lastSummaryArgs[3], lastSummaryArgs[4])
-        if summaryFrame and summaryHoldElapsed >= 0.15 then
-            summaryFrame:SetAlpha(GetSummaryOpacity())
+    if self.rt.summaryVisible and self.rt.lastSummaryArgs
+        and not (self.beeAnimator:IsActive() and self.beeAnimator:GetPhase() == "SUCK") then
+        local args = self.rt.lastSummaryArgs
+        self:RenderContents(args[1], args[2], args[3], args[4])
+        if ui.summaryFrame and self.rt.summaryHoldElapsed >= 0.15 then
+            ui.summaryFrame:SetAlpha(self:GetSummaryOpacity())
         end
     end
 end
 
-function CombatSummary:ResetPosition()
-    if overlay then overlay:ResetPosition() end
+function CombatSummaryWindow:ResetPosition()
+    if self.ui.overlay then self.ui.overlay:ResetPosition() end
 end
 
-function CombatSummary:SetUnlocked(unlocked)
-    if overlay then overlay:SetUnlocked(unlocked) end
+function CombatSummaryWindow:SetUnlocked(unlocked)
+    if self.ui.overlay then self.ui.overlay:SetUnlocked(unlocked) end
 end
 
-function CombatSummary:OnCombatStart()
+function CombatSummaryWindow:OnCombatStart()
     self:Hide()
 end
 
-function CombatSummary:OnCombatEnd()
-    if pendingSummaryPassthrough then
-        ApplySummaryRightClickPassthrough()
+function CombatSummaryWindow:OnCombatEnd()
+    if self.rt.pendingSummaryPassthrough then
+        self:ApplyRightClickPassthrough()
     end
 end
 
-function CombatSummary:Show(entries, grandTotal, procEntries, buffEntries)
+function CombatSummaryWindow:OnCombatFinalized(report)
+    if not report or not report.hasLocalActivity or not ns.db then return end
+    local rawProcs = report.mergedProcEntries or report.procEntries or {}
+    local rawBuffs = report.mergedBuffEntries or report.buffEntries or {}
+    local shownProcs = (ns.db.summaryShowProcs ~= false) and rawProcs or {}
+    local shownBuffs = (ns.db.showBuffImpact and ns.db.summaryShowBuffs ~= false) and rawBuffs or {}
+    self:Show(report.entries, report.grandTotal, shownProcs, shownBuffs)
+end
+
+function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries)
     if ns.IsCombatActive() then return end
-    if not sumAnchor or not summaryFrame or not ns.db or not ns.IsFeatureActive("combatSummary") then return end
-    if overlay and overlay:IsUnlocked() then
-        overlay:SetUnlocked(false)
+    local ui = self.ui
+    if not ui.sumAnchor or not ui.summaryFrame or not ns.db or not ns.IsFeatureActive("combatSummary") then return end
+    if ui.overlay and ui.overlay:IsUnlocked() then
+        ui.overlay:SetUnlocked(false)
         if ns.Options and ns.Options.Refresh then ns.Options:Refresh() end
     end
 
@@ -1012,20 +1110,20 @@ function CombatSummary:Show(entries, grandTotal, procEntries, buffEntries)
         return
     end
 
-    StopBeeAnimation(false)
-    lastSummaryArgs = { entries, grandTotal, procEntries, buffEntries }
-    summaryVisible = true
-    summaryHoldElapsed = 0
-    RenderSummaryContents(entries, grandTotal, procEntries, buffEntries)
+    self.beeAnimator:Stop(false)
+    self.rt.lastSummaryArgs = { entries, grandTotal, procEntries, buffEntries }
+    self.rt.summaryVisible = true
+    self.rt.summaryHoldElapsed = 0
+    self:RenderContents(entries, grandTotal, procEntries, buffEntries)
 
-    if summaryHintFS then summaryHintFS:Hide() end
-    if summaryClickBtn then summaryClickBtn:SetShown(IsTimelineClickable()) end
-    summaryFrame:SetAlpha(0.05 * GetSummaryOpacity())
-    summaryFrame:Show()
-    EnsureSummaryUpdating()
+    if ui.summaryHintFS then ui.summaryHintFS:Hide() end
+    if ui.summaryClickBtn then ui.summaryClickBtn:SetShown(self:IsTimelineClickable()) end
+    ui.summaryFrame:SetAlpha(0.05 * self:GetSummaryOpacity())
+    ui.summaryFrame:Show()
+    self:EnsureUpdating()
 end
 
-function CombatSummary:RunTestPreview()
+function CombatSummaryWindow:RunTestPreview()
     if not ns.IsFeatureActive("combatSummary") then return end
     if ns.IsCombatActive() then
         ns.Print("Summary preview disabled while in active combat.")
@@ -1036,14 +1134,19 @@ function CombatSummary:RunTestPreview()
     self:Show(sample.summaryEntries, sample.previewTotal, sample.procEntries, sample.buffEntries)
 end
 
-function CombatSummary:SetFeatureActive(activeFlag)
+function CombatSummaryWindow:SetFeatureActive(activeFlag)
     if not activeFlag then
         self:Hide()
         self:SetUnlocked(false)
+        if self.ui.sumAnchor then
+            self.ui.sumAnchor:Hide()
+        end
     else
         self:ApplyLayout()
     end
 end
+
+ns.CombatSummary = CombatSummaryWindow:New()
 
 ns.RegisterFeature({
     key = "combatSummary",
@@ -1053,16 +1156,34 @@ ns.RegisterFeature({
     summary = "Movable post-combat breakdown popup.",
     description = "Independently movable post-combat popup showing top abilities, procs, and estimated buff contributions.",
     optionTabs = { "SUMMARY" },
-    modules = { "CombatSummary" },
+    modules = {
+        "BeeDeliveryAnimator",
+        "CombatSummaryWindow",
+        "CombatSummary",
+    },
     services = { "tracker", "buffImpact", "timeline" },
     onInit = function()
-        if ns.CombatSummary and ns.CombatSummary.Init then
-            ns.CombatSummary:Init()
+        if ns.CombatSummary and ns.CombatSummary.Bootstrap then
+            ns.CombatSummary:Bootstrap()
+        end
+        if ns.CombatController and ns.CombatSummary then
+            ns.CombatController:RegisterModule({
+                key        = "combatSummary",
+                featureKey = "combatSummary",
+                order      = 30,
+                module     = ns.CombatSummary,
+            })
         end
     end,
     onSetActive = function(activeFlag)
         if ns.CombatSummary and ns.CombatSummary.SetFeatureActive then
             ns.CombatSummary:SetFeatureActive(activeFlag)
+        end
+    end,
+    onSettingsChanged = function(kind)
+        if (kind == "colors" or kind == "typography" or kind == "buffImpact")
+            and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
+            ns.CombatSummary:ApplyLayout()
         end
     end,
 })
