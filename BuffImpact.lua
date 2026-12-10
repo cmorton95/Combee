@@ -1,14 +1,12 @@
 local ADDON, ns = ...
 
 --------------------------------------------------------------------------------
--- BuffImpact — Stateless Tooltip Effect Resolver & CombatLedger Buff Analyzer
+-- BuffImpact — Tooltip Effect Resolver & CombatLedger Buff Analyzer (OOP Class)
 --
 -- Parses offensive buff tooltips, queries player combat stats/talents, and
 -- computes estimated buff damage contributions directly from `CombatLedger`'s
--- `DamageEvent` and `AuraEvent` objects (zero duplicate timelines or ledgers).
+-- `DamageEvent` and `AuraEvent` objects.
 --------------------------------------------------------------------------------
-local BuffImpact = {}
-ns.BuffImpact = BuffImpact
 
 local Clamp = ns.Clamp
 local CanonicalSpellName = ns.CanonicalSpellName
@@ -60,12 +58,25 @@ local SCHOOL_PCT_PATTERNS = {
 
 local ENEMY_UNITS = { "target", "softenemy" }
 
-local state = {
-    effectCache             = {}, -- [cacheKey] = parsed effects table (or false when verified non-offensive)
-    cachedTalents           = {}, -- [talentName] = { rank = n, icon = tex }
-    lastHostileCreatureType = nil,
-    lastTimelineSnapshot    = nil,
-}
+local function GetSafePlayerLevel()
+    if UnitLevel then
+        local ok, rawLvl = pcall(UnitLevel, "player")
+        local lvl = ok and ns.SafeNumber(rawLvl) or nil
+        if lvl and lvl > 0 then
+            return lvl
+        end
+    end
+    return 60
+end
+
+local BuffImpactClass = ns.Class("BuffImpact")
+ns.BuffImpactClass = BuffImpactClass
+
+function BuffImpactClass:Init()
+    self.baseSpellEffectCache    = {} -- [spellID | buffName] = parsed GetSpellByID fallback effects (or false)
+    self.cachedTalents           = {} -- [talentName] = { rank = n, icon = tex }
+    self.lastHostileCreatureType = nil
+end
 
 --------------------------------------------------------------------------------
 -- Tooltip Parsing & Offensive Effect Extraction
@@ -137,8 +148,12 @@ local function ParseTooltipText(text, buffName)
     end
 
     local mentionsPet = lower:find("your pet", 1, true) or lower:find("pet's ", 1, true)
-    local mentionsPlayer = lower:find("you ", 1, true) or lower:find("your attack", 1, true)
-        or lower:find("hunter", 1, true) or lower:find("party", 1, true) or lower:find("raid", 1, true)
+    local withoutPet = lower:gsub("your pet's?", ""):gsub("pet's ", "")
+    local mentionsPlayer = withoutPet:find("you ", 1, true)
+        or withoutPet:find("your ", 1, true)
+        or withoutPet:find("hunter", 1, true)
+        or withoutPet:find("party", 1, true)
+        or withoutPet:find("raid", 1, true)
     local isPetOnly = mentionsPet and not mentionsPlayer
     local isPenaltyOnly = (lower:find("reduces ", 1, true) or lower:find("decreased ", 1, true) or lower:find("less damage", 1, true))
         and not (lower:find("increases ", 1, true) or lower:find("increased ", 1, true) or lower:find("bonus", 1, true))
@@ -147,7 +162,8 @@ local function ParseTooltipText(text, buffName)
         return e
     end
 
-    for _, pat in ipairs(TOOLTIP_CREATURE_PATTERNS) do
+    for i = 1, #TOOLTIP_CREATURE_PATTERNS do
+        local pat = TOOLTIP_CREATURE_PATTERNS[i]
         if lower:find(pat[1], 1, true) then
             e.targetType = pat[2]
             break
@@ -208,14 +224,29 @@ local function ParseTooltipText(text, buffName)
         end
     end
 
+    local bothApPct = lower:match("melee and ranged attack power[^%d%.]*(%d+)%%")
+        or lower:match("ranged and melee attack power[^%d%.]*(%d+)%%")
+    local rapPct = lower:match("ranged attack power[^%d%.]*(%d+)%%")
     local mapPct = lower:match("melee attack power[^%d%.]*(%d+)%%")
-    local genApPct = lower:match("attack power[^%d%.]*(%d+)%%")
-    if mapPct then
-        e.mapPct = e.mapPct + (tonumber(mapPct) or 0) / 100
-    elseif genApPct then
-        local p = (tonumber(genApPct) or 0) / 100
+    if bothApPct then
+        local p = (tonumber(bothApPct) or 0) / 100
         e.mapPct = e.mapPct + p
         e.rapPct = e.rapPct + p
+    else
+        if rapPct then
+            e.rapPct = e.rapPct + (tonumber(rapPct) or 0) / 100
+        end
+        if mapPct then
+            e.mapPct = e.mapPct + (tonumber(mapPct) or 0) / 100
+        end
+        if not rapPct and not mapPct then
+            local genApPct = lower:match("attack power[^%d%.]*(%d+)%%")
+            if genApPct then
+                local p = (tonumber(genApPct) or 0) / 100
+                e.mapPct = e.mapPct + p
+                e.rapPct = e.rapPct + p
+            end
+        end
     end
 
     local sp = lower:match("damage and healing done by magical spells and effects[^%d%.]*(%d+)")
@@ -226,16 +257,22 @@ local function ParseTooltipText(text, buffName)
         e.sp = e.sp + (tonumber(sp) or 0)
     end
 
-    local univHaste = lower:match("casting and attack speed[^%d%.]*(%d+)%%")
+    local explicitUnivHaste = lower:match("casting and attack speed[^%d%.]*(%d+)%%")
         or lower:match("attack and casting speed[^%d%.]*(%d+)%%")
         or lower:match("melee, ranged, and spell casting speed[^%d%.]*(%d+)%%")
-        or lower:match("haste[^%d%.]*(%d+)%%")
-    if univHaste then
-        local h = (tonumber(univHaste) or 0) / 100
+    if explicitUnivHaste then
+        local h = (tonumber(explicitUnivHaste) or 0) / 100
         e.meleeHaste = e.meleeHaste + h
         e.rangedHaste = e.rangedHaste + h
         e.spellHaste = e.spellHaste + h
     else
+        local spHaste = lower:match("spell haste[^%d%.]*(%d+)%%")
+            or lower:match("spell casting speed[^%d%.]*(%d+)%%")
+            or lower:match("casting speed[^%d%.]*(%d+)%%")
+        if spHaste then
+            e.spellHaste = e.spellHaste + (tonumber(spHaste) or 0) / 100
+        end
+
         local bothHaste = lower:match("melee and ranged attack speed[^%d%.]*(%d+)%%")
             or lower:match("ranged and melee attack speed[^%d%.]*(%d+)%%")
         if bothHaste then
@@ -244,17 +281,27 @@ local function ParseTooltipText(text, buffName)
             e.rangedHaste = e.rangedHaste + h
         else
             local rHaste = lower:match("ranged attack speed[^%d%.]*(%d+)%%")
+                or lower:match("ranged haste[^%d%.]*(%d+)%%")
             if rHaste then e.rangedHaste = e.rangedHaste + (tonumber(rHaste) or 0) / 100 end
 
             local mHaste = lower:match("melee attack speed[^%d%.]*(%d+)%%")
+                or lower:match("melee haste[^%d%.]*(%d+)%%")
             if mHaste then e.meleeHaste = e.meleeHaste + (tonumber(mHaste) or 0) / 100 end
 
             if not rHaste and not mHaste then
-                local genHaste = lower:match("attack speed[^%d%.]*(%d+)%%")
-                if genHaste then
-                    local h = (tonumber(genHaste) or 0) / 100
+                local genAtkHaste = lower:match("attack speed[^%d%.]*(%d+)%%")
+                if genAtkHaste then
+                    local h = (tonumber(genAtkHaste) or 0) / 100
                     e.meleeHaste = e.meleeHaste + h
                     e.rangedHaste = e.rangedHaste + h
+                elseif not spHaste then
+                    local genHaste = lower:match("haste[^%d%.]*(%d+)%%")
+                    if genHaste then
+                        local h = (tonumber(genHaste) or 0) / 100
+                        e.meleeHaste = e.meleeHaste + h
+                        e.rangedHaste = e.rangedHaste + h
+                        e.spellHaste = e.spellHaste + h
+                    end
                 end
             end
         end
@@ -272,7 +319,8 @@ local function ParseTooltipText(text, buffName)
 
     if not lower:find("damage taken", 1, true) then
         local matchedSchool = false
-        for _, spPat in ipairs(SCHOOL_PCT_PATTERNS) do
+        for i = 1, #SCHOOL_PCT_PATTERNS do
+            local spPat = SCHOOL_PCT_PATTERNS[i]
             local val = lower:match(spPat[1])
             if val then
                 local pct = (tonumber(val) or 0) / 100
@@ -326,15 +374,41 @@ local function ExtractTooltipLines(tooltipData)
     return table.concat(parts, " "), sawSecretLine
 end
 
-local function GetBuffEffects(spellID, buffName, buffIndex, unit)
-    if not spellID and buffName then
+function BuffImpactClass:GetBuffEffectsForUnit(spellID, buffName, unit, buffIndex)
+    if (not spellID) and buffName and (unit == nil or unit == "player") then
         local _, _, resolvedID = ns.GetSpellInfoSafe(buffName)
         spellID = resolvedID
     end
 
+    -- Live unit-buff scans (`buffIndex ~= nil`) parse the actual unit aura tooltip directly so
+    -- talented buffs (`Improved Blessing of Might`) and multi-stack buffs (`Vengeance`) are never
+    -- shadowed by an untalented 1-stack `GetSpellByID` cache entry.
+    if buffIndex and C_TooltipInfo and C_TooltipInfo.GetUnitBuff then
+        local ok, data = pcall(C_TooltipInfo.GetUnitBuff, unit or "player", buffIndex)
+        if ok then
+            local liveText, liveSecret = ExtractTooltipLines(data)
+            if liveText then
+                local liveParsed = ParseTooltipText(liveText, buffName)
+                if HasAnyOffensiveEffect(liveParsed) then
+                    return liveParsed, false
+                end
+                return nil, liveSecret
+            elseif liveSecret then
+                local fb = buffName and SpellCatalog.KNOWN_BUFF_DEFAULTS[buffName]
+                if fb then
+                    local fbParsed = ParseTooltipText(nil, buffName)
+                    if HasAnyOffensiveEffect(fbParsed) then
+                        return fbParsed, false
+                    end
+                end
+                return nil, true
+            end
+        end
+    end
+
     local cacheKey = spellID or buffName
-    if cacheKey and state.effectCache[cacheKey] ~= nil then
-        local cached = state.effectCache[cacheKey]
+    if cacheKey and self.baseSpellEffectCache[cacheKey] ~= nil then
+        local cached = self.baseSpellEffectCache[cacheKey]
         if cached ~= false then
             return cached, false
         end
@@ -343,45 +417,31 @@ local function GetBuffEffects(spellID, buffName, buffIndex, unit)
 
     local text = nil
     local tooltipWasSecret = false
-    if C_TooltipInfo then
-        if buffIndex and C_TooltipInfo.GetUnitBuff then
-            local ok, data = pcall(C_TooltipInfo.GetUnitBuff, unit or "player", buffIndex)
-            if ok then
-                local t, sec = ExtractTooltipLines(data)
-                text = t
-                if sec then tooltipWasSecret = true end
-            end
-        end
-        if not text and spellID and C_TooltipInfo.GetSpellByID then
-            local ok, data = pcall(C_TooltipInfo.GetSpellByID, spellID)
-            if ok then
-                local t, sec = ExtractTooltipLines(data)
-                text = t
-                if sec then tooltipWasSecret = true end
-            end
+    if spellID and C_TooltipInfo and C_TooltipInfo.GetSpellByID then
+        local ok, data = pcall(C_TooltipInfo.GetSpellByID, spellID)
+        if ok then
+            local t, sec = ExtractTooltipLines(data)
+            text = t
+            if sec then tooltipWasSecret = true end
         end
     end
 
     local parsed = ParseTooltipText(text, buffName)
     if HasAnyOffensiveEffect(parsed) then
         if cacheKey and text ~= nil and not tooltipWasSecret then
-            state.effectCache[cacheKey] = parsed
+            self.baseSpellEffectCache[cacheKey] = parsed
         end
         return parsed, false
     end
 
     if cacheKey and text ~= nil and not tooltipWasSecret then
-        state.effectCache[cacheKey] = false
+        self.baseSpellEffectCache[cacheKey] = false
     end
     return nil, tooltipWasSecret
 end
 
-function BuffImpact:GetBuffEffectsForUnit(spellID, buffName, unit, buffIndex)
-    return GetBuffEffects(spellID, buffName, buffIndex, unit)
-end
-
-function BuffImpact:ResolveActivatedBuffEffects(spellID, buffName, unit, buffIndex)
-    local effects = GetBuffEffects(spellID, buffName, buffIndex, unit)
+function BuffImpactClass:ResolveActivatedBuffEffects(spellID, buffName, unit, buffIndex)
+    local effects = self:GetBuffEffectsForUnit(spellID, buffName, unit, buffIndex)
     if not effects then return nil end
 
     if (unit == nil or unit == "player") and buffName == "Berserking" and UnitHealth and UnitHealthMax then
@@ -404,8 +464,7 @@ function BuffImpact:ResolveActivatedBuffEffects(spellID, buffName, unit, buffInd
 end
 
 -- Scans readable helpful auras on any unit ("player", "party1..4", "raid1..40").
--- Returns: allAurasByName (includes non-offensive procs for post-combat recovery!), offensiveBuffsByName, sawSecret, standingNames
-function BuffImpact:ScanUnitHelpfulAuras(unit, nameSetOut, standingOnlyBaseline)
+function BuffImpactClass:ScanUnitHelpfulAuras(unit, nameSetOut, standingOnlyBaseline)
     local targetUnit = unit or "player"
     local allAuras = {}
     local offensiveBuffs = {}
@@ -441,7 +500,7 @@ function BuffImpact:ScanUnitHelpfulAuras(unit, nameSetOut, standingOnlyBaseline)
                     standingNames[name] = true
                 end
 
-                local effects, tipSecret = GetBuffEffects(sid, name, i, targetUnit)
+                local effects, tipSecret = self:GetBuffEffectsForUnit(sid, name, targetUnit, i)
                 if tipSecret and not effects then
                     sawSecret = true
                 end
@@ -481,8 +540,8 @@ end
 --------------------------------------------------------------------------------
 -- Talent, Tracking & Creature-Type Context Helpers
 --------------------------------------------------------------------------------
-function BuffImpact:RefreshTalents()
-    wipe(state.cachedTalents)
+function BuffImpactClass:RefreshTalents()
+    wipe(self.cachedTalents)
     if not GetNumTalentTabs or not GetTalentInfo then return end
 
     local okTabs, numTabs = pcall(GetNumTalentTabs)
@@ -497,7 +556,7 @@ function BuffImpact:RefreshTalents()
                 local tRank = ns.SafeNumber(rank)
                 local tIcon = ns.SafeNumber(icon) or ns.SafeString(icon)
                 if tName and tRank and tRank > 0 then
-                    state.cachedTalents[tName] = { rank = tRank, icon = tIcon }
+                    self.cachedTalents[tName] = { rank = tRank, icon = tIcon }
                 end
             end
         end
@@ -550,12 +609,12 @@ local function GetActiveTrackedCreatureTypes()
     return tracked, trackedIcon
 end
 
-function BuffImpact:RefreshCurrentTargetCreatureType(resetCached)
+function BuffImpactClass:RefreshCurrentTargetCreatureType(resetCached)
     if resetCached then
-        state.lastHostileCreatureType = nil
+        self.lastHostileCreatureType = nil
     end
     if not UnitCreatureType then
-        return state.lastHostileCreatureType
+        return self.lastHostileCreatureType
     end
     for i = 1, #ENEMY_UNITS do
         local unit = ENEMY_UNITS[i]
@@ -563,16 +622,16 @@ function BuffImpact:RefreshCurrentTargetCreatureType(resetCached)
             local okCT, cType = pcall(UnitCreatureType, unit)
             cType = okCT and ns.SafeString(cType) or nil
             if cType and cType ~= "" then
-                state.lastHostileCreatureType = cType
+                self.lastHostileCreatureType = cType
                 return cType
             end
         end
     end
-    return state.lastHostileCreatureType
+    return self.lastHostileCreatureType
 end
 
-function BuffImpact:GetCurrentTargetCreatureType()
-    return state.lastHostileCreatureType or self:RefreshCurrentTargetCreatureType(false)
+function BuffImpactClass:GetCurrentTargetCreatureType()
+    return self.lastHostileCreatureType or self:RefreshCurrentTargetCreatureType(false)
 end
 
 --------------------------------------------------------------------------------
@@ -586,8 +645,7 @@ local function GetPlayerCombatStats()
     end
     local ratios = (rawClass and CLASS_RATIOS[rawClass]) or CLASS_RATIOS.HUNTER
 
-    local okL, rawLvl = pcall(UnitLevel or tostring, "player")
-    local level = (UnitLevel and okL and ns.SafeNumber(rawLvl)) or 60
+    local level = GetSafePlayerLevel()
     local lvlScale = Clamp(level / 60, 0.35, 1.0)
     local agiPerCrit = math.max(10, ratios.agiPerCrit * lvlScale)
     local intPerSpellCrit = math.max(20, ratios.intPerSpellCrit * lvlScale)
@@ -713,7 +771,7 @@ local function ComputeBuffStatBonuses(e, stats)
 end
 
 -- Computes player buff & conditional passive contributions directly from `CombatLedger`
-function BuffImpact:CalculatePlayerContributions(ledger, damageEntries, grandTotal)
+function BuffImpactClass:CalculatePlayerContributions(ledger, damageEntries, grandTotal)
     if not ledger or type(damageEntries) ~= "table" or not grandTotal or grandTotal <= 0 then
         return {}
     end
@@ -785,7 +843,7 @@ function BuffImpact:CalculatePlayerContributions(ledger, damageEntries, grandTot
         end
     end
 
-    local impTrack = state.cachedTalents["Improved Tracking"]
+    local impTrack = self.cachedTalents["Improved Tracking"]
     if impTrack and impTrack.rank > 0 then
         local trackedTypes, trackedIcon = GetActiveTrackedCreatureTypes()
         if next(trackedTypes) then
@@ -793,21 +851,21 @@ function BuffImpact:CalculatePlayerContributions(ledger, damageEntries, grandTot
         end
     end
 
-    local monsterSlay = state.cachedTalents["Monster Slaying"]
+    local monsterSlay = self.cachedTalents["Monster Slaying"]
     if monsterSlay and monsterSlay.rank > 0 then
         AddConditionalBonus("Monster Slaying", monsterSlay.icon or 134154, monsterSlay.rank * 0.01, {
             Beast = true, Giant = true, Dragonkin = true,
         })
     end
 
-    local humanoidSlay = state.cachedTalents["Humanoid Slaying"]
+    local humanoidSlay = self.cachedTalents["Humanoid Slaying"]
     if humanoidSlay and humanoidSlay.rank > 0 then
         AddConditionalBonus("Humanoid Slaying", humanoidSlay.icon or 135942, humanoidSlay.rank * 0.01, {
             Humanoid = true,
         })
     end
 
-    local crusade = state.cachedTalents["Crusade"]
+    local crusade = self.cachedTalents["Crusade"]
     if crusade and crusade.rank > 0 then
         AddConditionalBonus("Crusade", crusade.icon or 135889, crusade.rank * 0.01, {
             Humanoid = true, Demon = true, Undead = true, Elemental = true,
@@ -822,18 +880,12 @@ function BuffImpact:CalculatePlayerContributions(ledger, damageEntries, grandTot
         end
     end
 
-    table.sort(results, function(a, b)
-        if a.total ~= b.total then
-            return a.total > b.total
-        end
-        return (a.name or "") < (b.name or "")
-    end)
-
+    table.sort(results, ns.SortByTotalDesc)
     return results
 end
 
 -- Estimates buff damage contributions for a party/raid actor from `CombatLedger`'s `AuraEvent` intervals
-function BuffImpact:EstimateGroupActorContributions(ledger, actorKey, classFile, unitLevel, damageEntries, grandTotal, t0, t1)
+function BuffImpactClass:EstimateGroupActorContributions(ledger, actorKey, classFile, unitLevel, damageEntries, grandTotal, t0, t1)
     if not ledger or not actorKey or type(damageEntries) ~= "table" or not grandTotal or grandTotal <= 0 then
         return {}
     end
@@ -845,8 +897,7 @@ function BuffImpact:EstimateGroupActorContributions(ledger, actorKey, classFile,
     local ratios = (classFile and CLASS_RATIOS[classFile]) or CLASS_RATIOS.WARRIOR
     local level = ns.SafeNumber(unitLevel)
     if not level or level <= 0 then
-        local okL, rawLvl = pcall(UnitLevel or tostring, "player")
-        level = (UnitLevel and okL and ns.SafeNumber(rawLvl)) or 60
+        level = GetSafePlayerLevel()
     end
     local lvlScale = Clamp(level / 60, 0.35, 1.0)
     local stats = {
@@ -867,7 +918,7 @@ function BuffImpact:EstimateGroupActorContributions(ledger, actorKey, classFile,
     }
 
     local pseudoEvents = {}
-    local targetType = ledger.lastTargetType or state.lastHostileCreatureType
+    local targetType = ledger.lastTargetType or self.lastHostileCreatureType
     for i = 1, #damageEntries do
         local entry = damageEntries[i]
         local canon = CanonicalSpellName(entry.name)
@@ -881,7 +932,11 @@ function BuffImpact:EstimateGroupActorContributions(ledger, actorKey, classFile,
             spellName     = canon,
             school        = sch,
             amount        = entry.total or 0,
+            via           = entry.isDot and "dot_phase" or nil,
         })
+        if entry.isDot and sch > 1 and pev.bucket == "castSpell" then
+            pev.bucket = "periodicSpell"
+        end
         pev.resolvedDamage = entry.total or 0
         pseudoEvents[#pseudoEvents + 1] = pev
     end
@@ -912,26 +967,14 @@ function BuffImpact:EstimateGroupActorContributions(ledger, actorKey, classFile,
         end
     end
 
-    table.sort(results, function(a, b)
-        if a.total ~= b.total then
-            return a.total > b.total
-        end
-        return (a.name or "") < (b.name or "")
-    end)
-
+    table.sort(results, ns.SortByTotalDesc)
     return results
 end
 
-function BuffImpact:SetLastTimelineSnapshot(snapshot)
-    state.lastTimelineSnapshot = snapshot
-end
-
-function BuffImpact:GetLastTimelineSnapshot()
-    return state.lastTimelineSnapshot
-end
+ns.BuffImpact = BuffImpactClass:New()
 
 ns.RegisterService({
     key = "buffImpact",
     order = 10,
-    exports = { "BuffImpact" },
+    exports = { "BuffImpactClass", "BuffImpact" },
 })

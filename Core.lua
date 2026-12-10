@@ -1,10 +1,11 @@
 local ADDON, ns = ...
 
 -- Named engine constants shared across modules
-ns.SPELL_AUTO_ATTACK = 6603
-ns.SPELL_AUTO_SHOT   = 75
+ns.SPELL_AUTO_ATTACK  = 6603
+ns.SPELL_AUTO_SHOT    = 75
 ns.SUMMARY_NO_TIMEOUT = 61
 ns.METER_NO_AUTOHIDE  = 185
+ns.SOUND_PROC_READY   = 8959
 ns.BUFF_COLOR         = { 1.00, 0.78, 0.30, 1.00 }
 
 -- Built-in WoW fonts (always available, zero external dependencies)
@@ -41,551 +42,6 @@ ns.COOLDOWN_SOURCE_OPTIONS = {
     { value = "CDM_ESSENTIAL", label = "Cooldown Mgr: Essential" },
     { value = "ALL",           label = "All Cast Abilities" },
 }
-
-ns.THEMES = {
-    DARK = {
-        key        = "DARK",
-        label      = "Modern Dark",
-        isBlizzard = false,
-        bg         = { 0.07, 0.08, 0.10, 0.96 },
-        card       = { 0.11, 0.13, 0.16, 1.00 },
-        plotBg     = { 0.07, 0.09, 0.12, 1.00 },
-        menu       = { 0.09, 0.11, 0.14, 0.98 },
-        btn        = { 0.15, 0.18, 0.22, 1.00 },
-        btnHov     = { 0.21, 0.25, 0.30, 1.00 },
-        accent     = { 0.18, 0.84, 0.77, 1.00 },
-        accentHex  = "|cff2ed6c5",
-        line       = { 0.23, 0.27, 0.33, 1.00 },
-        text       = { 0.92, 0.94, 0.96, 1.00 },
-        label      = { 0.92, 0.94, 0.96, 1.00 },
-        heading    = { 0.18, 0.84, 0.77, 1.00 },
-        btnText    = { 0.92, 0.94, 0.96, 1.00 },
-        dim        = { 0.62, 0.66, 0.72, 1.00 },
-        track      = { 0.18, 0.22, 0.27, 1.00 },
-    },
-    BLIZZARD = {
-        key        = "BLIZZARD",
-        label      = "Blizzard",
-        isBlizzard = true,
-        bg         = { 0.10, 0.08, 0.07, 0.88 },
-        card       = { 0.08, 0.06, 0.05, 0.54 },
-        plotBg     = { 0.06, 0.05, 0.04, 0.82 },
-        menu       = { 0.09, 0.07, 0.06, 0.96 },
-        btn        = { 0.50, 0.08, 0.08, 1.00 },
-        btnHov     = { 0.66, 0.12, 0.12, 1.00 },
-        accent     = { 1.00, 0.82, 0.00, 1.00 },
-        accentHex  = "|cffffd100",
-        line       = { 0.44, 0.35, 0.24, 0.88 },
-        text       = { 0.95, 0.92, 0.86, 1.00 },
-        label      = { 1.00, 0.82, 0.00, 1.00 },
-        heading    = { 0.96, 0.94, 0.89, 1.00 },
-        btnText    = { 1.00, 0.94, 0.78, 1.00 },
-        dim        = { 0.72, 0.66, 0.57, 1.00 },
-        track      = { 0.13, 0.11, 0.09, 0.96 },
-    },
-}
-
-function ns.GetTheme()
-    local key = ns.db and ns.db.uiTheme or "DARK"
-    return ns.THEMES[key] or ns.THEMES.DARK
-end
-
---------------------------------------------------------------------------------
--- Native Blizzard (Dragonflight / Forever 16001) Atlas & NineSlice Skinning
---------------------------------------------------------------------------------
-local atlasProbeCache = {}
-
-function ns.HasAtlas(name)
-    if type(name) ~= "string" or name == "" then return false end
-    local cached = atlasProbeCache[name]
-    if cached ~= nil then return cached end
-    local ok = false
-    if C_Texture and C_Texture.GetAtlasInfo then
-        local callOk, info = pcall(C_Texture.GetAtlasInfo, name)
-        ok = callOk and info ~= nil
-    end
-    atlasProbeCache[name] = ok
-    return ok
-end
-
-function ns.TrySetAtlas(tex, candidates, useAtlasSize)
-    if not tex or not tex.SetAtlas then return false, nil end
-    if type(candidates) == "string" then
-        if ns.HasAtlas(candidates) then
-            local ok = pcall(tex.SetAtlas, tex, candidates, useAtlasSize == true)
-            if ok then return true, candidates end
-        end
-        return false, nil
-    end
-    for i = 1, #(candidates or {}) do
-        local name = candidates[i]
-        if ns.HasAtlas(name) then
-            local ok = pcall(tex.SetAtlas, tex, name, useAtlasSize == true)
-            if ok then return true, name end
-        end
-    end
-    return false, nil
-end
-
-local function ApplySliceMargins(tex, l, t, r, b)
-    if not tex or not tex.SetTextureSliceMargins then return end
-    pcall(tex.SetTextureSliceMargins, tex, l, t, r, b)
-    if tex.SetTextureSliceMode and Enum and Enum.UITextureSliceMode and Enum.UITextureSliceMode.Stretched then
-        pcall(tex.SetTextureSliceMode, tex, Enum.UITextureSliceMode.Stretched)
-    end
-end
-
-local function ApplyVerticalGrad(tex, r1, g1, b1, a1, r2, g2, b2, a2)
-    tex:SetColorTexture(1, 1, 1, 1)
-    if tex.SetGradient and CreateColor then
-        pcall(tex.SetGradient, tex, "VERTICAL", CreateColor(r2, g2, b2, a2), CreateColor(r1, g1, b1, a1))
-    else
-        tex:SetColorTexture((r1 + r2) * 0.5, (g1 + g2) * 0.5, (b1 + b2) * 0.5, (a1 + a2) * 0.5)
-    end
-end
-
-local function UpdateNineSliceShortEdges(nsFrame)
-    if not nsFrame then return end
-    local h = nsFrame:GetHeight() or 0
-    -- Prevent Dialog NineSlice LeftEdge/RightEdge from inverting & poking past corners on very short frames
-    local hideVertEdges = (h > 0 and h < 42)
-    if nsFrame.LeftEdge then nsFrame.LeftEdge:SetShown(not hideVertEdges) end
-    if nsFrame.RightEdge then nsFrame.RightEdge:SetShown(not hideVertEdges) end
-end
-
-local function TryApplyNineSlice(frame, layouts)
-    if not NineSliceUtil or not NineSliceUtil.ApplyLayoutByName or not NineSliceLayouts then
-        return false
-    end
-    if not frame._blizzNS then
-        local nsFrame = CreateFrame("Frame", nil, frame)
-        nsFrame:SetAllPoints(frame)
-        nsFrame:EnableMouse(false)
-        nsFrame:SetFrameLevel(frame:GetFrameLevel())
-        nsFrame:SetScript("OnSizeChanged", UpdateNineSliceShortEdges)
-        frame._blizzNS = nsFrame
-    end
-    local nsFrame = frame._blizzNS
-    nsFrame:SetFrameLevel(frame:GetFrameLevel())
-    for i = 1, #layouts do
-        local layoutName = layouts[i]
-        if NineSliceLayouts[layoutName] then
-            if frame._blizzNSLayout ~= layoutName then
-                local ok = pcall(NineSliceUtil.ApplyLayoutByName, nsFrame, layoutName)
-                if ok then
-                    frame._blizzNSLayout = layoutName
-                end
-            end
-            if frame._blizzNSLayout == layoutName then
-                nsFrame:Show()
-                UpdateNineSliceShortEdges(nsFrame)
-                return true
-            end
-        end
-    end
-    nsFrame:Hide()
-    return false
-end
-
-local function EnsureBlizzBackdropLayer(frame, kind)
-    if not frame._blizzBg then
-        local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -6)
-        frame._blizzBg = bg
-    end
-    if kind == "window" and not frame._blizzHeaderGrad then
-        local hg = frame:CreateTexture(nil, "BACKGROUND", nil, -5)
-        hg:SetPoint("TOPLEFT", frame, "TOPLEFT", 4, -4)
-        hg:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -4, -4)
-        hg:SetHeight(48)
-        frame._blizzHeaderGrad = hg
-    end
-    if (kind == "card" or kind == "plot") and not frame._blizzInnerShine then
-        local sh = frame:CreateTexture(nil, "BORDER", nil, 1)
-        sh:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
-        sh:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
-        sh:SetHeight(1)
-        frame._blizzInnerShine = sh
-    end
-end
-
-function ns.ApplyChrome(frame, kind)
-    if not frame or not frame.SetBackdrop then return end
-    local th = ns.GetTheme()
-    if th.isBlizzard then
-        EnsureBlizzBackdropLayer(frame, kind)
-        if kind == "window" or kind == "meter" then
-            local layouts = { "Dialog", "SimplePanelTemplate" }
-            local hasNS = TryApplyNineSlice(frame, layouts)
-            local bgCol = th.bg
-            local inset = hasNS and 4 or 1
-            frame._blizzBg:ClearAllPoints()
-            frame._blizzBg:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
-            frame._blizzBg:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset)
-            ApplyVerticalGrad(
-                frame._blizzBg,
-                bgCol[1] + 0.03, bgCol[2] + 0.025, bgCol[3] + 0.02, bgCol[4],
-                math.max(0, bgCol[1] - 0.03), math.max(0, bgCol[2] - 0.025), math.max(0, bgCol[3] - 0.02), bgCol[4]
-            )
-            frame._blizzBg:Show()
-            if frame._blizzHeaderGrad then
-                ApplyVerticalGrad(frame._blizzHeaderGrad, 0.24, 0.19, 0.13, 0.34, 0.08, 0.06, 0.05, 0.0)
-                frame._blizzHeaderGrad:Show()
-            end
-            if hasNS then
-                frame:SetBackdrop(nil)
-            else
-                frame:SetBackdrop({
-                    bgFile = "Interface\\Buttons\\WHITE8x8",
-                    edgeFile = "Interface\\Buttons\\WHITE8x8",
-                    tile = false, edgeSize = 1,
-                    insets = { left = 1, right = 1, top = 1, bottom = 1 },
-                })
-                frame:SetBackdropColor(bgCol[1], bgCol[2], bgCol[3], bgCol[4])
-                frame:SetBackdropBorderColor(th.line[1], th.line[2], th.line[3], 0.95)
-            end
-        elseif kind == "menu" then
-            if frame._blizzNS then frame._blizzNS:Hide() end
-            if frame._blizzHeaderGrad then frame._blizzHeaderGrad:Hide() end
-            local bgCol = th.menu
-            frame._blizzBg:ClearAllPoints()
-            frame._blizzBg:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
-            frame._blizzBg:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
-            ApplyVerticalGrad(
-                frame._blizzBg,
-                bgCol[1] + 0.03, bgCol[2] + 0.025, bgCol[3] + 0.02, bgCol[4],
-                math.max(0, bgCol[1] - 0.02), math.max(0, bgCol[2] - 0.02), math.max(0, bgCol[3] - 0.015), bgCol[4]
-            )
-            frame._blizzBg:Show()
-            frame:SetBackdrop({
-                bgFile = "Interface\\Buttons\\WHITE8x8",
-                edgeFile = "Interface\\Buttons\\WHITE8x8",
-                tile = false, edgeSize = 1,
-                insets = { left = 1, right = 1, top = 1, bottom = 1 },
-            })
-            frame:SetBackdropColor(0, 0, 0, 0)
-            frame:SetBackdropBorderColor(0.58, 0.46, 0.30, 0.96)
-        else -- "card" / "plot": sleek recessed Options-style translucent panel with thin antique bronze hairline
-            if frame._blizzNS then frame._blizzNS:Hide() end
-            if frame._blizzBg then frame._blizzBg:Hide() end
-            if frame._blizzHeaderGrad then frame._blizzHeaderGrad:Hide() end
-            local bg = (kind == "plot") and th.plotBg or th.card
-            frame:SetBackdrop({
-                bgFile = "Interface\\Buttons\\WHITE8x8",
-                edgeFile = "Interface\\Buttons\\WHITE8x8",
-                tile = false, edgeSize = 1,
-                insets = { left = 1, right = 1, top = 1, bottom = 1 },
-            })
-            frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4])
-            frame:SetBackdropBorderColor(th.line[1], th.line[2], th.line[3], 0.72)
-            if frame._blizzInnerShine then
-                frame._blizzInnerShine:SetColorTexture(0.64, 0.52, 0.34, 0.18)
-                frame._blizzInnerShine:Show()
-            end
-        end
-    else
-        if frame._blizzNS then frame._blizzNS:Hide() end
-        if frame._blizzBg then frame._blizzBg:Hide() end
-        if frame._blizzHeaderGrad then frame._blizzHeaderGrad:Hide() end
-        if frame._blizzInnerShine then frame._blizzInnerShine:Hide() end
-        frame:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8x8",
-            edgeFile = "Interface\\Buttons\\WHITE8x8",
-            tile = false, edgeSize = 1,
-            insets = { left = 1, right = 1, top = 1, bottom = 1 },
-        })
-        local bg = (kind == "window" or kind == "meter") and th.bg
-            or (kind == "menu") and th.menu
-            or (kind == "plot") and th.plotBg
-            or th.card
-        local edge = (kind == "menu") and th.accent or th.line
-        frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4])
-        frame:SetBackdropBorderColor(edge[1], edge[2], edge[3], edge[4])
-    end
-end
-
-local function ResolveBlizzButtonAtlases(skin, kind)
-    skin.kind = kind or "red"
-    skin.upAtlas = nil
-    skin.hovAtlas = nil
-    skin.pressAtlas = nil
-
-    if skin.kind == "red" then
-        skin.upAtlas = ns.HasAtlas("128-RedButton-Up") and "128-RedButton-Up"
-            or (ns.HasAtlas("128-RedButton") and "128-RedButton" or nil)
-        skin.hovAtlas = ns.HasAtlas("128-RedButton-Highlight") and "128-RedButton-Highlight" or nil
-        skin.pressAtlas = ns.HasAtlas("128-RedButton-Pressed") and "128-RedButton-Pressed" or nil
-    elseif skin.kind == "redSquare" then
-        skin.upAtlas = ns.HasAtlas("RedButton-Empty") and "RedButton-Empty"
-            or (ns.HasAtlas("128-RedButton-Empty") and "128-RedButton-Empty")
-            or (ns.HasAtlas("RedButton-Blank") and "RedButton-Blank")
-            or (ns.HasAtlas("128-RedButton-Blank") and "128-RedButton-Blank")
-            or (ns.HasAtlas("128-RedButton-Up") and "128-RedButton-Up")
-            or (ns.HasAtlas("128-RedButton") and "128-RedButton" or nil)
-        skin.hovAtlas = ns.HasAtlas("RedButton-Empty-Highlight") and "RedButton-Empty-Highlight"
-            or (ns.HasAtlas("128-RedButton-Empty-Highlight") and "128-RedButton-Empty-Highlight")
-            or (ns.HasAtlas("128-RedButton-Highlight") and "128-RedButton-Highlight" or nil)
-        skin.pressAtlas = ns.HasAtlas("RedButton-Empty-Pressed") and "RedButton-Empty-Pressed"
-            or (ns.HasAtlas("128-RedButton-Empty-Pressed") and "128-RedButton-Empty-Pressed")
-            or (ns.HasAtlas("128-RedButton-Pressed") and "128-RedButton-Pressed" or nil)
-    elseif skin.kind == "folder" then
-        skin.customTex = nil
-        local downCandidates = {
-            "128-RedButton-DownArrow",
-            "RedButton-DownArrow",
-            "128-RedButton-ArrowDown",
-            "RedButton-ArrowDown",
-            "128-RedButton-Dropdown",
-            "RedButton-Dropdown",
-            "128-RedButton-Menu",
-            "RedButton-Menu",
-            "128-RedButton-MiniCondense",
-            "RedButton-MiniCondense",
-        }
-        for i = 1, #downCandidates do
-            local name = downCandidates[i]
-            if ns.HasAtlas(name) then
-                skin.upAtlas = name
-                skin.hovAtlas = ns.HasAtlas(name .. "-Highlight") and (name .. "-Highlight") or nil
-                skin.pressAtlas = ns.HasAtlas(name .. "-Pressed") and (name .. "-Pressed") or nil
-                break
-            end
-        end
-        if not skin.upAtlas then
-            skin.customTex = "Interface\\AddOns\\" .. ADDON .. "\\Media\\CombeeFolderBtn"
-            skin.hovAtlas = ns.HasAtlas("128-RedButton-Condense-Highlight") and "128-RedButton-Condense-Highlight"
-                or (ns.HasAtlas("RedButton-Condense-Highlight") and "RedButton-Condense-Highlight" or nil)
-        end
-    elseif skin.kind == "refresh" then
-        skin.customTex = nil
-        skin.upAtlas = ns.HasAtlas("128-RedButton-Refresh") and "128-RedButton-Refresh"
-            or (ns.HasAtlas("RedButton-Refresh") and "RedButton-Refresh" or nil)
-        skin.hovAtlas = ns.HasAtlas("128-RedButton-Refresh-Highlight") and "128-RedButton-Refresh-Highlight"
-            or (ns.HasAtlas("RedButton-Refresh-Highlight") and "RedButton-Refresh-Highlight" or nil)
-        skin.pressAtlas = ns.HasAtlas("128-RedButton-Refresh-Pressed") and "128-RedButton-Refresh-Pressed"
-            or (ns.HasAtlas("RedButton-Refresh-Pressed") and "RedButton-Refresh-Pressed" or nil)
-        if not skin.upAtlas then
-            ResolveBlizzButtonAtlases(skin, "redSquare")
-            return
-        end
-    elseif skin.kind == "close" then
-        skin.customTex = nil
-        skin.upAtlas = ns.HasAtlas("128-RedButton-Exit") and "128-RedButton-Exit"
-            or (ns.HasAtlas("RedButton-Exit") and "RedButton-Exit" or nil)
-        skin.hovAtlas = ns.HasAtlas("128-RedButton-Exit-Highlight") and "128-RedButton-Exit-Highlight"
-            or (ns.HasAtlas("RedButton-Exit-Highlight") and "RedButton-Exit-Highlight" or nil)
-        skin.pressAtlas = ns.HasAtlas("128-RedButton-Exit-Pressed") and "128-RedButton-Exit-Pressed"
-            or (ns.HasAtlas("RedButton-Exit-Pressed") and "RedButton-Exit-Pressed" or nil)
-    elseif skin.kind == "condense" then
-        skin.customTex = nil
-        skin.upAtlas = ns.HasAtlas("128-RedButton-Condense") and "128-RedButton-Condense"
-            or (ns.HasAtlas("RedButton-Condense") and "RedButton-Condense" or nil)
-        skin.hovAtlas = ns.HasAtlas("128-RedButton-Condense-Highlight") and "128-RedButton-Condense-Highlight"
-            or (ns.HasAtlas("RedButton-Condense-Highlight") and "RedButton-Condense-Highlight" or nil)
-        skin.pressAtlas = ns.HasAtlas("128-RedButton-Condense-Pressed") and "128-RedButton-Condense-Pressed"
-            or (ns.HasAtlas("RedButton-Condense-Pressed") and "RedButton-Condense-Pressed" or nil)
-    elseif skin.kind == "expand" then
-        skin.customTex = nil
-        skin.upAtlas = ns.HasAtlas("128-RedButton-Expand") and "128-RedButton-Expand"
-            or (ns.HasAtlas("RedButton-Expand") and "RedButton-Expand" or nil)
-        skin.hovAtlas = ns.HasAtlas("128-RedButton-Expand-Highlight") and "128-RedButton-Expand-Highlight"
-            or (ns.HasAtlas("RedButton-Expand-Highlight") and "RedButton-Expand-Highlight" or nil)
-        skin.pressAtlas = ns.HasAtlas("128-RedButton-Expand-Pressed") and "128-RedButton-Expand-Pressed"
-            or (ns.HasAtlas("RedButton-Expand-Pressed") and "RedButton-Expand-Pressed" or nil)
-    elseif skin.kind == "control" then
-        -- Use clean custom metallic bevel (avoid common-dropdown-b-button's baked-in sideways arrow)
-        skin.upAtlas = nil
-        skin.hovAtlas = nil
-    end
-
-    if skin.hl then
-        if skin.hovAtlas then
-            ns.TrySetAtlas(skin.hl, skin.hovAtlas, false)
-        else
-            skin.hl:Hide()
-        end
-    end
-end
-
--- Native-look Blizzard beveled red button / close / condense / expand / metallic control skins
-function ns.EnsureBlizzButtonSkin(btn, kind)
-    if not btn then return nil end
-    if btn._blizzSkin then
-        if kind and btn._blizzSkin.kind ~= kind then
-            ResolveBlizzButtonAtlases(btn._blizzSkin, kind)
-        end
-        return btn._blizzSkin
-    end
-    local skin = { kind = kind or "red" }
-
-    local tex = btn:CreateTexture(nil, "BACKGROUND", nil, 1)
-    tex:SetAllPoints(btn)
-    tex:Hide()
-    skin.tex = tex
-
-    local shine = btn:CreateTexture(nil, "BORDER", nil, 1)
-    shine:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-    shine:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
-    shine:SetHeight(1)
-    shine:Hide()
-    skin.shine = shine
-
-    local innerRim = ns.UI.Border(btn, { 0.74, 0.62, 0.42 }, 0)
-    skin.innerRim = innerRim
-
-    ResolveBlizzButtonAtlases(skin, kind or "red")
-
-    if skin.hovAtlas and (skin.kind == "red" or skin.kind == "redSquare" or skin.kind == "folder" or skin.kind == "refresh" or skin.kind == "close" or skin.kind == "condense" or skin.kind == "expand") then
-        local hl = btn:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetAllPoints(btn)
-        if skin.kind == "red" or (skin.kind == "redSquare" and skin.upAtlas and skin.upAtlas:find("128-RedButton", 1, true)) then
-            local bw = btn:GetWidth() or 24
-            local bh = btn:GetHeight() or 24
-            local ml = math.max(4, math.min(12, math.floor(bw * 0.34)))
-            local mt = math.max(4, math.min(8, math.floor(bh * 0.34)))
-            ApplySliceMargins(hl, ml, mt, ml, mt)
-        end
-        ns.TrySetAtlas(hl, skin.hovAtlas, false)
-        hl:SetBlendMode("ADD")
-        hl:SetAlpha(0.55)
-        hl:Hide()
-        skin.hl = hl
-    end
-
-    btn._blizzSkin = skin
-    return skin
-end
-
-function ns.PaintBlizzButtonSkin(btn, state, isSelected)
-    local skin = btn and btn._blizzSkin
-    if not skin then return false end
-    local th = ns.GetTheme()
-    if not th.isBlizzard then
-        skin.tex:Hide()
-        skin.shine:Hide()
-        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
-        if skin.hl then skin.hl:Hide() end
-        return false
-    end
-
-    local kind = skin.kind
-    local hovered = (state == "hover")
-    local pressed = (state == "pressed")
-    local isGlyphRed = (kind == "close" or kind == "condense" or kind == "expand" or kind == "refresh" or kind == "folder")
-
-    if kind == "folder" and skin.customTex and not skin.upAtlas then
-        skin.tex:ClearAllPoints()
-        local pad = pressed and 1 or 0
-        skin.tex:SetPoint("TOPLEFT", btn, "TOPLEFT", pad, -pad)
-        skin.tex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -pad, pad)
-        skin.tex:SetTexture(skin.customTex)
-        skin.tex:SetTexCoord(0, 1, 0, 1)
-        if pressed then
-            skin.tex:SetVertexColor(0.82, 0.80, 0.78, 1)
-        elseif hovered then
-            skin.tex:SetVertexColor(1.18, 1.15, 1.10, 1)
-        else
-            skin.tex:SetVertexColor(1, 1, 1, 1)
-        end
-        skin.tex:Show()
-        skin.shine:Hide()
-        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
-        if skin.hl then skin.hl:SetShown(skin.hovAtlas ~= nil) end
-        return true, true
-    elseif isGlyphRed and skin.upAtlas then
-        local atlas = (pressed and skin.pressAtlas) or skin.upAtlas
-        skin.tex:ClearAllPoints()
-        -- RedButton-Refresh has ~1px extra outer atlas padding compared to RedButton-Condense/Expand
-        if skin.upAtlas == "RedButton-Refresh" then
-            skin.tex:SetPoint("TOPLEFT", btn, "TOPLEFT", -1, 1)
-            skin.tex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 1, -1)
-        else
-            skin.tex:SetAllPoints(btn)
-        end
-        ns.TrySetAtlas(skin.tex, atlas, false)
-        skin.tex:SetVertexColor(hovered and 1.15 or 1, hovered and 1.15 or 1, hovered and 1.15 or 1, 1)
-        skin.tex:Show()
-        skin.shine:Hide()
-        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
-        if skin.hl then skin.hl:SetShown(skin.hovAtlas ~= nil) end
-        return true, true -- baked glyph present: caller can hide fallback label/icon
-    elseif (kind == "red" or kind == "redSquare") and skin.upAtlas then
-        local atlas = ((pressed or isSelected) and skin.pressAtlas) or skin.upAtlas
-        ns.TrySetAtlas(skin.tex, atlas, false)
-        if kind == "red" or (atlas and atlas:find("128-RedButton", 1, true)) then
-            local bw = btn:GetWidth() or 24
-            local bh = btn:GetHeight() or 24
-            local ml = math.max(4, math.min(12, math.floor(bw * 0.34)))
-            local mt = math.max(4, math.min(8, math.floor(bh * 0.34)))
-            ApplySliceMargins(skin.tex, ml, mt, ml, mt)
-            if skin.hl then ApplySliceMargins(skin.hl, ml, mt, ml, mt) end
-        end
-        if isSelected then
-            skin.tex:SetVertexColor(1.22, 1.06, 0.96, 1)
-        elseif hovered then
-            skin.tex:SetVertexColor(1.16, 1.10, 1.05, 1)
-        else
-            skin.tex:SetVertexColor(1, 1, 1, 1)
-        end
-        skin.tex:Show()
-        skin.shine:Hide()
-        ns.UI.SetEdgesColor(skin.innerRim, isSelected and th.accent or th.line, isSelected and 0.90 or 0)
-        if skin.hl then skin.hl:SetShown(skin.hovAtlas ~= nil) end
-        return true, false
-    elseif kind == "control" and skin.upAtlas then
-        ns.TrySetAtlas(skin.tex, (hovered and skin.hovAtlas) or skin.upAtlas, false)
-        ApplySliceMargins(skin.tex, 10, 6, 10, 6)
-        skin.tex:SetVertexColor(hovered and 1.15 or 1, hovered and 1.12 or 1, hovered and 1.08 or 1, 1)
-        skin.tex:Show()
-        skin.shine:Hide()
-        ns.UI.SetEdgesColor(skin.innerRim, th.line, 0)
-        return true
-    end
-
-    -- Crisp multi-layer Dragonflight metallic bevel fallback (if atlas absent)
-    if kind == "red" or kind == "redSquare" or isGlyphRed then
-        if pressed then
-            ApplyVerticalGrad(skin.tex, 0.34, 0.05, 0.05, 1, 0.52, 0.09, 0.08, 1)
-        elseif isSelected then
-            ApplyVerticalGrad(skin.tex, 0.72, 0.16, 0.12, 1, 0.44, 0.06, 0.05, 1)
-        elseif hovered then
-            ApplyVerticalGrad(skin.tex, 0.68, 0.14, 0.12, 1, 0.42, 0.06, 0.05, 1)
-        else
-            ApplyVerticalGrad(skin.tex, 0.56, 0.10, 0.09, 1, 0.34, 0.04, 0.04, 1)
-        end
-        skin.tex:Show()
-        skin.shine:SetColorTexture(1.00, 0.62, 0.48, hovered and 0.38 or 0.24)
-        skin.shine:Show()
-        local rimCol = (hovered or isSelected) and { 0.92, 0.76, 0.32 } or { 0.60, 0.49, 0.33 }
-        ns.UI.SetEdgesColor(skin.innerRim, rimCol, 0.96)
-        return (not isGlyphRed), false -- keep fallback text/glyph visible if no Exit/Condense/Expand/Refresh atlas
-    elseif kind == "control" then
-        if hovered then
-            ApplyVerticalGrad(skin.tex, 0.24, 0.21, 0.18, 0.98, 0.15, 0.13, 0.11, 0.98)
-        else
-            ApplyVerticalGrad(skin.tex, 0.18, 0.16, 0.14, 0.96, 0.11, 0.10, 0.09, 0.96)
-        end
-        skin.tex:Show()
-        skin.shine:SetColorTexture(0.75, 0.68, 0.56, hovered and 0.28 or 0.16)
-        skin.shine:Show()
-        local rimCol = hovered and { 0.84, 0.70, 0.34 } or { 0.48, 0.42, 0.34 }
-        ns.UI.SetEdgesColor(skin.innerRim, rimCol, 0.92)
-        return true
-    end
-    return false
-end
-
-function ns.ApplyThemeAll()
-    if ns.Options and ns.Options.ApplyTheme then ns.Options:ApplyTheme() end
-    if ns.IsServiceActive and ns.IsServiceActive("timeline") and ns.Timeline and ns.Timeline.ApplyTheme then
-        ns.Timeline:ApplyTheme()
-    end
-    if ns.IsFeatureActive and ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.ApplyTheme then
-        ns.DamageMeter:ApplyTheme()
-    end
-    if ns.IsFeatureActive and ns.IsFeatureActive("combatSummary") and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
-        ns.CombatSummary:ApplyLayout()
-    end
-end
 
 -- Damage school colors & labels (WoW standard masks)
 ns.SCHOOL_COLORS = {
@@ -629,7 +85,6 @@ ns.DEFAULTS = {
     minimapAngle = 235,
     uiTheme = "DARK",           -- "DARK" (Modern Dark) or "BLIZZARD"
     filterPetHits = false,      -- hide detected pet hits instead of showing pet icon as source
-    trackOffHand = true,        -- estimate Main Hand vs Off Hand via swing timer when dual-wielding
     colorBySchool = true,
     playProcSound = false,
     debug = false,
@@ -772,6 +227,34 @@ function ns.SafeBool(value)
     return value == true
 end
 
+function ns.IsInCombatLockdown()
+    if InCombatLockdown then
+        local ok, locked = pcall(InCombatLockdown)
+        if ok and ns.SafeBool(locked) then return true end
+    end
+    return false
+end
+
+function ns.IsPlayerAffectingCombat()
+    if UnitAffectingCombat then
+        local ok, fighting = pcall(UnitAffectingCombat, "player")
+        if ok and ns.SafeBool(fighting) then return true end
+    end
+    return false
+end
+
+-- Pre-register static top-level dialog names out of combat at file load so lazy
+-- window creation during combat never mutates or taints global UISpecialFrames.
+local function RegisterSpecialFrameSafe(frameName)
+    if ns.IsInCombatLockdown() or type(UISpecialFrames) ~= "table" then return end
+    for i = 1, #UISpecialFrames do
+        if UISpecialFrames[i] == frameName then return end
+    end
+    table.insert(UISpecialFrames, frameName)
+end
+RegisterSpecialFrameSafe("CombeeOptions")
+RegisterSpecialFrameSafe("CombeeTimeline")
+
 --------------------------------------------------------------------------------
 -- Lightweight Lua 5.1 OOP Class & Single-Inheritance Metatable Builder
 --------------------------------------------------------------------------------
@@ -798,9 +281,9 @@ function ns.Class(className, baseClass)
 
     function cls:IsA(target)
         if target == nil then return false end
+        local cur = (rawget(self, "__index") == self) and self or getmetatable(self)
         if type(target) == "string" then
             if self.kind == target then return true end
-            local cur = getmetatable(self)
             while cur do
                 if cur.__name == target or rawget(cur, "kind") == target then
                     return true
@@ -809,7 +292,6 @@ function ns.Class(className, baseClass)
             end
             return false
         end
-        local cur = getmetatable(self)
         while cur do
             if cur == target then return true end
             cur = cur.super
@@ -821,7 +303,7 @@ function ns.Class(className, baseClass)
 end
 
 --------------------------------------------------------------------------------
--- Shared math, formatting, spell-alias & unit helpers
+-- Shared math, formatting, sorting, entry-merging, spell-alias & unit helpers
 --------------------------------------------------------------------------------
 function ns.Clamp(v, lo, hi)
     if v < lo then return lo end
@@ -846,6 +328,24 @@ function ns.FormatNumber(n)
     return tostring(rounded)
 end
 
+function ns.FormatCompactNumber(n)
+    local num = ns.SafeNumber(n)
+    if not num then return nil end
+    if num >= 1000000 then
+        return string.format("%.2fM", num / 1000000)
+    elseif num >= 10000 then
+        return string.format("%.1fk", num / 1000)
+    end
+    return tostring(math.floor(num + 0.5))
+end
+
+function ns.FormatIconTag(icon, size)
+    local clean = ns.SafeNumber(icon) or ns.SafeString(icon)
+    if not clean then return "" end
+    local sz = size or 12
+    return string.format("|T%s:%d:%d:0:0:64:64:5:59:5:59|t ", tostring(clean), sz, sz)
+end
+
 function ns.ColorToHex(col)
     if type(col) ~= "table" then return "|cffffffff" end
     local r = ns.Clamp(math.floor((col[1] or 1) * 255 + 0.5), 0, 255)
@@ -857,6 +357,87 @@ end
 function ns.FormatDuration(seconds)
     local s = math.max(0, math.floor((ns.SafeNumber(seconds) or 0) + 0.5))
     return string.format("%d:%02d", math.floor(s / 60), s % 60)
+end
+
+function ns.SortByTotalDesc(a, b)
+    if a.total ~= b.total then
+        return (a.total or 0) > (b.total or 0)
+    end
+    return (a.name or "") < (b.name or "")
+end
+
+function ns.SortByCountDesc(a, b)
+    if a.count ~= b.count then
+        return (a.count or 0) > (b.count or 0)
+    end
+    return (a.name or "") < (b.name or "")
+end
+
+function ns.MergeProcEntries(...)
+    local acc = {}
+    local nLists = select("#", ...)
+    for idx = 1, nLists do
+        local list = select(idx, ...)
+        if type(list) == "table" then
+            for i = 1, #list do
+                local p = list[i]
+                local name = p and ns.SafeString(p.name)
+                local count = p and ns.SafeNumber(p.count) or 0
+                if name and count > 0 then
+                    local icon = ns.SafeNumber(p.icon) or ns.SafeString(p.icon)
+                    local cur = acc[name]
+                    if not cur then
+                        acc[name] = { name = name, icon = icon, count = math.floor(count + 0.5) }
+                    else
+                        cur.count = cur.count + math.floor(count + 0.5)
+                        if not cur.icon and icon then cur.icon = icon end
+                    end
+                end
+            end
+        end
+    end
+    local out = {}
+    for _, entry in pairs(acc) do
+        out[#out + 1] = entry
+    end
+    table.sort(out, ns.SortByCountDesc)
+    return out
+end
+
+function ns.MergeBuffEntries(capTotal, ...)
+    local cap = ns.SafeNumber(capTotal)
+    local acc = {}
+    local nLists = select("#", ...)
+    for idx = 1, nLists do
+        local list = select(idx, ...)
+        if type(list) == "table" then
+            for i = 1, #list do
+                local b = list[i]
+                local name = b and ns.SafeString(b.name)
+                local total = b and ns.SafeNumber(b.total) or 0
+                if name and total > 0 then
+                    local icon = ns.SafeNumber(b.icon) or ns.SafeString(b.icon)
+                    local cur = acc[name]
+                    if not cur then
+                        acc[name] = { name = name, icon = icon, total = math.floor(total + 0.5) }
+                    else
+                        cur.total = cur.total + math.floor(total + 0.5)
+                        if not cur.icon and icon then cur.icon = icon end
+                    end
+                end
+            end
+        end
+    end
+    local out = {}
+    for _, entry in pairs(acc) do
+        if cap and cap > 0 then
+            if entry.total > cap then entry.total = math.floor(cap + 0.5) end
+            entry.pct = (entry.total / cap) * 100
+        end
+        out[#out + 1] = entry
+    end
+    table.sort(out, ns.SortByTotalDesc)
+    return out
 end
 
 local FALLBACK_CLASS_COLOR = { 0.52, 0.58, 0.66 }
@@ -956,7 +537,7 @@ function ns.GetActiveEnemyUnit()
 end
 
 --------------------------------------------------------------------------------
--- Shared UI & Event primitives (used across Feed, DotFeed, Timeline, DamageMeter, Tracker, Options)
+-- Shared UI & Event primitives
 --------------------------------------------------------------------------------
 function ns.SafeRegister(f, event)
     if f then pcall(f.RegisterEvent, f, event) end
@@ -968,435 +549,6 @@ function ns.SafeRegisterUnit(f, event, unit)
     if not ok then
         pcall(f.RegisterEvent, f, event)
     end
-end
-
-function ns.ApplyShadow(fs, enabled)
-    if enabled then
-        fs:SetShadowColor(0, 0, 0, 0.90)
-        fs:SetShadowOffset(1, -1)
-    else
-        fs:SetShadowColor(0, 0, 0, 0)
-        fs:SetShadowOffset(0, 0)
-    end
-end
-
-local BORDER_EDGES = {
-    { "TOPLEFT",    "TOPRIGHT",    0, 1 },
-    { "BOTTOMLEFT", "BOTTOMRIGHT", 0, 1 },
-    { "TOPLEFT",    "BOTTOMLEFT",  1, 0 },
-    { "TOPRIGHT",   "BOTTOMRIGHT", 1, 0 },
-}
-
-ns.UI = {}
-
-function ns.UI.Fill(frame, color, alpha)
-    local t = frame:CreateTexture(nil, "BACKGROUND")
-    t:SetAllPoints()
-    t:SetColorTexture(color[1], color[2], color[3], alpha or color[4] or 1)
-    return t
-end
-
-function ns.UI.Border(frame, color, alpha)
-    local r, g, b = color[1], color[2], color[3]
-    local a = alpha or color[4] or 1
-    local edges = {}
-    for _, pts in ipairs(BORDER_EDGES) do
-        local t = frame:CreateTexture(nil, "BORDER")
-        t:SetColorTexture(r, g, b, a)
-        t:SetPoint(pts[1])
-        t:SetPoint(pts[2])
-        if pts[3] > 0 then t:SetWidth(pts[3]) end
-        if pts[4] > 0 then t:SetHeight(pts[4]) end
-        edges[#edges + 1] = t
-    end
-    return edges
-end
-
-function ns.UI.SetEdgesColor(edges, col, alpha)
-    if not edges then return end
-    local a = alpha or col[4] or 1
-    for _, e in ipairs(edges) do
-        e:SetColorTexture(col[1], col[2], col[3], a)
-    end
-end
-
-function ns.UI.MakeText(parent, size, color, justify, noWrap)
-    local fs = parent:CreateFontString(nil, "OVERLAY")
-    local fontPath = (GameFontNormal and GameFontNormal:GetFont()) or "Fonts\\FRIZQT__.TTF"
-    fs:SetFont(fontPath, size or 11, "")
-    fs:SetTextColor(color[1], color[2], color[3], color[4] or 1)
-    fs:SetJustifyH(justify or "LEFT")
-    if noWrap then
-        fs:SetWordWrap(false)
-    end
-    return fs
-end
-
-function ns.UI.ApplyFontCached(fs, cacheKey, owner, fontPath, size, outlineFlag, shadow)
-    local sig = fontPath .. ":" .. size .. ":" .. outlineFlag
-    if owner[cacheKey] ~= sig then
-        fs:SetFont(fontPath, size, outlineFlag)
-        owner[cacheKey] = sig
-    end
-    if owner[cacheKey .. "Shad"] ~= shadow then
-        ns.ApplyShadow(fs, shadow)
-        owner[cacheKey .. "Shad"] = shadow
-    end
-end
-
-function ns.UI.HideTooltipIfOwned(owner)
-    if not owner or not GameTooltip or not GameTooltip.IsOwned then return end
-    local ok, owned = pcall(GameTooltip.IsOwned, GameTooltip, owner)
-    if ok and ns.SafeBool(owned) then
-        GameTooltip:Hide()
-    end
-end
-
-function ns.UI.HideTooltipIfDescendant(ancestor)
-    if not ancestor or not GameTooltip or not GameTooltip.GetOwner then return end
-    local okS, shown = pcall(GameTooltip.IsShown, GameTooltip)
-    if not okS or not ns.SafeBool(shown) then return end
-    local okO, cur = pcall(GameTooltip.GetOwner, GameTooltip)
-    if not okO or ns.IsSecret(cur) then return end
-    local depth = 0
-    while cur and depth < 12 do
-        if cur == ancestor then
-            GameTooltip:Hide()
-            return
-        end
-        if cur.IsForbidden then
-            local okF, forbidden = pcall(cur.IsForbidden, cur)
-            if okF and ns.SafeBool(forbidden) then return end
-        end
-        local okP, parent = pcall(function() return cur.GetParent and cur:GetParent() or nil end)
-        if not okP or ns.IsSecret(parent) then return end
-        cur = parent
-        depth = depth + 1
-    end
-end
-
--- Dismiss popup menu on any outside mouse press without a full-screen frame eating right-click camera turns
-function ns.UI.AttachOutsideClickCloser(menuFrame, onClose, isTriggerHoveredFn)
-    if not menuFrame then return end
-    menuFrame:HookScript("OnShow", function(self)
-        pcall(self.RegisterEvent, self, "GLOBAL_MOUSE_DOWN")
-    end)
-    menuFrame:HookScript("OnHide", function(self)
-        pcall(self.UnregisterEvent, self, "GLOBAL_MOUSE_DOWN")
-    end)
-    menuFrame:SetScript("OnEvent", function(self, event)
-        if event == "GLOBAL_MOUSE_DOWN" and self:IsShown() then
-            if self:IsMouseOver() then return end
-            if isTriggerHoveredFn and isTriggerHoveredFn() then return end
-            if onClose then onClose() else self:Hide() end
-        end
-    end)
-end
-
--- Shared popup-menu registry so opening any menu (or entering combat) closes all other addon popups automatically
-local registeredPopups = {} -- array of { frame = <Frame>, close = <fn> }
-
-function ns.UI.RegisterPopupMenu(menuFrame, closeFn)
-    if not menuFrame then return end
-    for i = 1, #registeredPopups do
-        if registeredPopups[i].frame == menuFrame then return end
-    end
-    registeredPopups[#registeredPopups + 1] = { frame = menuFrame, close = closeFn }
-end
-
-function ns.UI.CloseAllPopupMenus(exceptFrame)
-    for i = 1, #registeredPopups do
-        local entry = registeredPopups[i]
-        if entry.frame ~= exceptFrame and entry.frame and entry.frame:IsShown() then
-            if entry.close then entry.close() else entry.frame:Hide() end
-        end
-    end
-end
-
--- Shared movable overlay controller & registry (eliminates duplicated drag/unlock/reset code across Feed, DotFeed, CombatSummary)
-local overlayRegistry = {} -- [key] = controller
-local overlayOrder = {}    -- ordered array of controllers
-
-function ns.UI.CreateMovableOverlay(spec)
-    local container = CreateFrame("Frame", spec.frameName, UIParent)
-    container:SetClampedToScreen(true)
-    container:SetFrameStrata(spec.strata or "MEDIUM")
-    container:SetMovable(true)
-    container:EnableMouse(false)
-    container:EnableMouseWheel(false)
-
-    local bgTex = nil
-    if spec.hasBg ~= false then
-        bgTex = container:CreateTexture(nil, "BACKGROUND")
-        bgTex:SetAllPoints()
-        bgTex:SetColorTexture(0.04, 0.05, 0.07, 0)
-    end
-
-    local guide = CreateFrame("Frame", nil, container)
-    guide:SetAllPoints()
-    guide:SetFrameLevel(container:GetFrameLevel() + (spec.guideLevelOffset or 8))
-    guide:EnableMouse(true)
-    guide:RegisterForDrag("LeftButton")
-    guide:Hide()
-
-    ns.UI.Fill(guide, spec.fillColor or { 0.10, 0.45, 0.42 }, spec.fillAlpha or 0.24)
-    ns.UI.Border(guide, spec.borderColor or { 0.25, 0.92, 0.85 }, spec.borderAlpha or 0.80)
-
-    local guideLabel = guide:CreateFontString(nil, "OVERLAY")
-    guideLabel:SetFont("Fonts\\FRIZQT__.TTF", 11, "OUTLINE")
-    guideLabel:SetPoint("CENTER")
-    local tc = spec.textColor or { 0.88, 0.98, 0.96, 0.95 }
-    guideLabel:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 0.95)
-    guideLabel:SetText(spec.guideText or (spec.title or "Overlay"))
-
-    local kPoint = spec.dbKeys.point
-    local kRel   = spec.dbKeys.relPoint
-    local kX     = spec.dbKeys.x
-    local kY     = spec.dbKeys.y
-
-    local ctrl = {
-        key = spec.key,
-        featureKey = spec.featureKey,
-        frame = container,
-        bgTex = bgTex,
-        guide = guide,
-        unlocked = false,
-    }
-
-    guide:SetScript("OnDragStart", function()
-        if ctrl.unlocked then
-            container:StartMoving()
-        end
-    end)
-
-    guide:SetScript("OnDragStop", function()
-        container:StopMovingOrSizing()
-        local point, _, relPoint, x, y = container:GetPoint()
-        if ns.db then
-            ns.db[kPoint] = ns.SafeString(point) or ns.DEFAULTS[kPoint] or "CENTER"
-            ns.db[kRel]   = ns.SafeString(relPoint) or ns.DEFAULTS[kRel] or "CENTER"
-            ns.db[kX]     = math.floor((ns.SafeNumber(x) or 0) + 0.5)
-            ns.db[kY]     = math.floor((ns.SafeNumber(y) or 0) + 0.5)
-        end
-    end)
-
-    guide:SetScript("OnMouseUp", function(_, button)
-        if ctrl.unlocked and button == "RightButton" then
-            ctrl:SetUnlocked(false)
-            if spec.lockMsg then
-                ns.Print(spec.lockMsg)
-            end
-            if ns.Options and ns.Options.Refresh then
-                ns.Options:Refresh()
-            end
-        end
-    end)
-
-    function ctrl:IsUnlocked()
-        return self.unlocked
-    end
-
-    function ctrl:ApplyPosition(w, h, bgAlpha)
-        if not ns.db then return end
-        local db = ns.db
-        container:ClearAllPoints()
-        container:SetSize(w, h)
-        container:SetPoint(
-            db[kPoint] or ns.DEFAULTS[kPoint] or "CENTER",
-            UIParent,
-            db[kRel] or ns.DEFAULTS[kRel] or "CENTER",
-            db[kX] or ns.DEFAULTS[kX] or 0,
-            db[kY] or ns.DEFAULTS[kY] or 0
-        )
-        if bgTex and bgAlpha ~= nil then
-            bgTex:SetColorTexture(0.04, 0.05, 0.07, bgAlpha)
-        end
-        guide:SetShown(self.unlocked)
-    end
-
-    function ctrl:SetUnlocked(flag)
-        self.unlocked = flag and true or false
-        guide:SetShown(self.unlocked)
-        if spec.onUnlockChanged then
-            spec.onUnlockChanged(self.unlocked)
-        end
-    end
-
-    function ctrl:ResetPosition()
-        if not ns.db then return end
-        ns.db[kPoint] = ns.DEFAULTS[kPoint]
-        ns.db[kRel]   = ns.DEFAULTS[kRel]
-        ns.db[kX]     = ns.DEFAULTS[kX]
-        ns.db[kY]     = ns.DEFAULTS[kY]
-        if spec.onResetPosition then
-            spec.onResetPosition()
-        end
-    end
-
-    if spec.key then
-        if not overlayRegistry[spec.key] then
-            overlayOrder[#overlayOrder + 1] = ctrl
-        end
-        overlayRegistry[spec.key] = ctrl
-    end
-    return ctrl
-end
-
-local function KeyInFilter(key, filterKeys)
-    if not filterKeys then return true end
-    for i = 1, #filterKeys do
-        if filterKeys[i] == key then return true end
-    end
-    return false
-end
-
-local function MatchesOverlayKeys(ctrl, filterKeys)
-    return ns.IsFeatureActive(ctrl.featureKey) and KeyInFilter(ctrl.key, filterKeys)
-end
-
-function ns.UI.AreOverlaysUnlocked(filterKeys)
-    for i = 1, #overlayOrder do
-        local ctrl = overlayOrder[i]
-        if MatchesOverlayKeys(ctrl, filterKeys) and ctrl:IsUnlocked() then
-            return true
-        end
-    end
-    return false
-end
-
-function ns.UI.SetOverlaysUnlocked(flag, filterKeys)
-    local nextUnlocked = flag and true or false
-    local changed = false
-    for i = 1, #overlayOrder do
-        local ctrl = overlayOrder[i]
-        if KeyInFilter(ctrl.key, filterKeys) and ((not nextUnlocked and ctrl:IsUnlocked()) or ns.IsFeatureActive(ctrl.featureKey)) then
-            if ctrl:IsUnlocked() ~= nextUnlocked then
-                ctrl:SetUnlocked(nextUnlocked)
-                changed = true
-            end
-        end
-    end
-    return changed
-end
-
-function ns.UI.ResetOverlayPositions(filterKeys)
-    local resetAny = false
-    for i = 1, #overlayOrder do
-        local ctrl = overlayOrder[i]
-        if MatchesOverlayKeys(ctrl, filterKeys) then
-            ctrl:ResetPosition()
-            resetAny = true
-        end
-    end
-    return resetAny
-end
-
---------------------------------------------------------------------------------
--- Shared C_DamageMeter safe query helpers (Forever 16001)
---------------------------------------------------------------------------------
-function ns.IsDamageDoneSessionUpdate(dmTypeArg, dmSidArg)
-    if not ns.IsSecret(dmTypeArg) and dmTypeArg ~= nil then
-        local dmType = ns.SafeNumber(dmTypeArg)
-        if Enum and Enum.DamageMeterType and Enum.DamageMeterType.DamageDone ~= nil then
-            if dmType ~= Enum.DamageMeterType.DamageDone then
-                return false
-            end
-        end
-    end
-    if not ns.IsSecret(dmSidArg) and dmSidArg ~= nil then
-        if ns.SafeNumber(dmSidArg) == 0 then
-            return false
-        end
-    end
-    return true
-end
-
--- Compute positive per-ability damage deltas between cumulative C_DamageMeter spells and a prior phase's spells
-function ns.ComputeDeltaSpells(cumSpells, prevSpells)
-    local prevByName = {}
-    for _, sp in ipairs(prevSpells or {}) do
-        if sp.name then
-            prevByName[sp.name] = (prevByName[sp.name] or 0) + (ns.SafeNumber(sp.total) or 0)
-        end
-    end
-    local deltaList = {}
-    local deltaSum = 0
-    for _, sp in ipairs(cumSpells or {}) do
-        local curTot = ns.SafeNumber(sp.total) or 0
-        local prevTot = prevByName[sp.name] or 0
-        local d = math.max(0, curTot - prevTot)
-        if d > 0 then
-            deltaSum = deltaSum + d
-            deltaList[#deltaList + 1] = {
-                name = sp.name,
-                icon = sp.icon,
-                total = d,
-                pct = 0,
-                school = sp.school or 1,
-                isDot = sp.isDot,
-                isPet = sp.isPet,
-            }
-        end
-    end
-    table.sort(deltaList, function(a, b)
-        if a.total ~= b.total then return a.total > b.total end
-        return (a.name or "") < (b.name or "")
-    end)
-    for _, sp in ipairs(deltaList) do
-        sp.pct = (deltaSum > 0) and ((sp.total / deltaSum) * 100) or 0
-    end
-    return deltaList, deltaSum
-end
-
-function ns.GetNativeDamageSession(sessionType)
-    if not sessionType or not C_DamageMeter or not Enum or not Enum.DamageMeterType then
-        return nil, false
-    end
-    local ok, session = pcall(C_DamageMeter.GetCombatSessionFromType, sessionType, Enum.DamageMeterType.DamageDone)
-    if not ok then return nil, false end
-    if ns.IsSecret(session) then return nil, true end
-    if type(session) ~= "table" then return nil, false end
-    return session, false
-end
-
-function ns.GetNativeDamageSessionByID(sessionID)
-    if not sessionID or not C_DamageMeter or not C_DamageMeter.GetCombatSessionFromID or not Enum or not Enum.DamageMeterType then
-        return nil, false
-    end
-    local ok, session = pcall(C_DamageMeter.GetCombatSessionFromID, sessionID, Enum.DamageMeterType.DamageDone)
-    if not ok then return nil, false end
-    if ns.IsSecret(session) then return nil, true end
-    if type(session) ~= "table" then return nil, false end
-    return session, false
-end
-
-function ns.GetNativeSourceSpells(sessionType, sessionID, sourceGUID, sourceCreatureID)
-    if not C_DamageMeter or not Enum or not Enum.DamageMeterType then
-        return nil, false
-    end
-    if ns.IsSecret(sourceGUID) or ns.IsSecret(sourceCreatureID) then
-        return nil, true
-    end
-    local guid = ns.SafeString(sourceGUID)
-    local creatureID = ns.SafeNumber(sourceCreatureID)
-    if not guid and not creatureID then
-        return nil, false
-    end
-
-    local ok, container
-    if sessionID and C_DamageMeter.GetCombatSessionSourceFromID then
-        ok, container = pcall(C_DamageMeter.GetCombatSessionSourceFromID, sessionID, Enum.DamageMeterType.DamageDone, guid, creatureID)
-    elseif sessionType and C_DamageMeter.GetCombatSessionSourceFromType then
-        ok, container = pcall(C_DamageMeter.GetCombatSessionSourceFromType, sessionType, Enum.DamageMeterType.DamageDone, guid, creatureID)
-    end
-    if not ok then return nil, false end
-    if ns.IsSecret(container) then return nil, true end
-    if type(container) ~= "table" then return nil, false end
-
-    local spells = container.combatSpells
-    if ns.IsSecret(spells) then return nil, true end
-    if type(spells) ~= "table" then return nil, false end
-    return spells, false
 end
 
 --------------------------------------------------------------------------------
@@ -1567,6 +719,14 @@ function ns.GetSchoolColor(schoolMask)
     return defaultDmg
 end
 
+function ns.ResolveSchoolColor(schoolMask, fallback)
+    local mask = ns.SafeNumber(schoolMask)
+    if ns.db and ns.db.colorBySchool and mask and mask > 1 then
+        return ns.GetSchoolColor(mask)
+    end
+    return fallback or ((ns.db and ns.db.colors and ns.db.colors.damage) or ns.DEFAULTS.colors.damage)
+end
+
 --------------------------------------------------------------------------------
 -- SavedVariables deep-merge
 --------------------------------------------------------------------------------
@@ -1584,61 +744,49 @@ end
 
 --------------------------------------------------------------------------------
 -- Extensible Feature Registry & Zero-Footprint Module Loader
--- Future features should call `ns.RegisterFeature({ key = ..., label = ..., ... })`
--- so toggling a feature off skips its initialization and unmounts its tables.
 --------------------------------------------------------------------------------
 local featureRegistry = {} -- [key] = spec
 local featureOrder = {}    -- sorted array of specs
-local serviceRegistry = {} -- [serviceKey] = { key, order, exports, onInit, onSetActive }
+local serviceRegistry = {} -- [serviceKey] = { key, order, exports, onInit, onSetActive, onSettingsChanged }
 local serviceOrder = {}    -- sorted array of service specs
 local loadedFeatures = {}  -- [key] = true if initialized in current session
 local loadedServices = {}  -- [serviceKey] = true if initialized in current session
 
-function ns.RegisterService(spec)
+local function SortRegistrySpecs(a, b)
+    local oa, ob = a.order or 100, b.order or 100
+    if oa ~= ob then return oa < ob end
+    return (a.key or "") < (b.key or "")
+end
+
+function ns.UpsertOrderedRegistry(byKey, orderedList, spec)
     if type(spec) ~= "table" or type(spec.key) ~= "string" or spec.key == "" then
-        return
+        return false
     end
-    if not serviceRegistry[spec.key] then
-        serviceOrder[#serviceOrder + 1] = spec
+    if not byKey[spec.key] then
+        orderedList[#orderedList + 1] = spec
     else
-        for i = 1, #serviceOrder do
-            if serviceOrder[i].key == spec.key then
-                serviceOrder[i] = spec
+        for i = 1, #orderedList do
+            if orderedList[i].key == spec.key then
+                orderedList[i] = spec
                 break
             end
         end
     end
-    serviceRegistry[spec.key] = spec
-    table.sort(serviceOrder, function(a, b)
-        local oa, ob = a.order or 100, b.order or 100
-        if oa ~= ob then return oa < ob end
-        return (a.key or "") < (b.key or "")
-    end)
+    byKey[spec.key] = spec
+    table.sort(orderedList, SortRegistrySpecs)
+    return true
+end
+
+function ns.RegisterService(spec)
+    ns.UpsertOrderedRegistry(serviceRegistry, serviceOrder, spec)
 end
 
 function ns.RegisterFeature(spec)
     if type(spec) ~= "table" or type(spec.key) ~= "string" or spec.key == "" then
         return
     end
-    local defaultEnabled = (spec.default ~= false)
-    ns.DEFAULTS.features[spec.key] = defaultEnabled
-
-    if not featureRegistry[spec.key] then
-        featureOrder[#featureOrder + 1] = spec
-    else
-        for i = 1, #featureOrder do
-            if featureOrder[i].key == spec.key then
-                featureOrder[i] = spec
-                break
-            end
-        end
-    end
-    featureRegistry[spec.key] = spec
-    table.sort(featureOrder, function(a, b)
-        local oa, ob = a.order or 100, b.order or 100
-        if oa ~= ob then return oa < ob end
-        return (a.key or "") < (b.key or "")
-    end)
+    ns.DEFAULTS.features[spec.key] = (spec.default ~= false)
+    ns.UpsertOrderedRegistry(featureRegistry, featureOrder, spec)
 end
 
 function ns.GetFeatures()
@@ -1738,57 +886,23 @@ function ns.SetFeatureEnabled(key, enabled)
 end
 
 function ns.IsCombatActive()
-    if ns.CombatController and ns.CombatController.IsInCombat then
+    if ns.CombatController and ns.CombatController.eventsRegistered and ns.CombatController.IsInCombat then
         return ns.CombatController:IsInCombat()
     end
-    if ns.Tracker and ns.Tracker.IsInCombat then
-        return ns.Tracker:IsInCombat()
-    end
-    if UnitAffectingCombat then
-        local ok, fighting = pcall(UnitAffectingCombat, "player")
-        return ok and ns.SafeBool(fighting) or false
-    end
-    return false
+    return ns.IsPlayerAffectingCombat()
 end
 
 function ns.NotifySettingsChanged(kind)
-    if kind == "colors" then
-        if ns.IsFeatureActive("feeds") then
-            if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
-            if ns.DotFeed and ns.DotFeed.ApplyLayout then ns.DotFeed:ApplyLayout() end
-            if ns.CooldownFeed and ns.CooldownFeed.ReflowActive then ns.CooldownFeed:ReflowActive() end
+    for i = 1, #featureOrder do
+        local spec = featureOrder[i]
+        if ns.IsFeatureActive(spec.key) and spec.onSettingsChanged then
+            spec.onSettingsChanged(kind)
         end
-        if ns.IsFeatureActive("combatSummary") and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
-            ns.CombatSummary:ApplyLayout()
-        end
-        if ns.IsServiceActive("timeline") and ns.Timeline and ns.Timeline.RefreshColors then
-            ns.Timeline:RefreshColors()
-        end
-        if ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.OnSettingsChanged then
-            ns.DamageMeter:OnSettingsChanged("colors")
-        end
-    elseif kind == "typography" then
-        if ns.IsFeatureActive("feeds") then
-            if ns.Feed and ns.Feed.ReflowActive then ns.Feed:ReflowActive() end
-            if ns.DotFeed and ns.DotFeed.ApplyLayout then ns.DotFeed:ApplyLayout() end
-            if ns.CooldownFeed and ns.CooldownFeed.ReflowActive then ns.CooldownFeed:ReflowActive() end
-        end
-        if ns.IsFeatureActive("combatSummary") and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
-            ns.CombatSummary:ApplyLayout()
-        end
-    elseif kind == "buffImpact" then
-        if ns.IsFeatureActive("combatSummary") and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
-            ns.CombatSummary:ApplyLayout()
-        end
-        if ns.IsServiceActive("timeline") and ns.Timeline and ns.Timeline.RefreshColors then
-            ns.Timeline:RefreshColors()
-        end
-        if ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.OnSettingsChanged then
-            ns.DamageMeter:OnSettingsChanged("buffImpact")
-        end
-    elseif kind == "petFilter" then
-        if ns.IsFeatureActive("damageMeter") and ns.DamageMeter and ns.DamageMeter.OnSettingsChanged then
-            ns.DamageMeter:OnSettingsChanged("petFilter")
+    end
+    for i = 1, #serviceOrder do
+        local svc = serviceOrder[i]
+        if ns.IsServiceActive(svc.key) and svc.onSettingsChanged then
+            svc.onSettingsChanged(kind)
         end
     end
 end
@@ -1845,7 +959,7 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
         { name = "Mark of the Wild",  icon = icons.motw,  total = 64  },
     }
 
-    if seedTimelineIfEmpty and ns.BuffImpact and ns.BuffImpact.GetLastTimelineSnapshot and not ns.BuffImpact:GetLastTimelineSnapshot() then
+    if seedTimelineIfEmpty and ns.TimelineBuilder and ns.TimelineBuilder.GetLastSnapshot and not ns.TimelineBuilder:GetLastSnapshot() then
         local dmgTracks = {
             {
                 name = "Serpent Sting", icon = icons.serpent, total = 393, school = 8,
@@ -1899,7 +1013,7 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
             name = "Fiery Weapon", icon = icons.fiery, total = 42, school = 4,
             hits = { { t = 5.0, damage = 42, isCrit = false, targetType = "Beast" } },
         }
-        ns.BuffImpact:SetLastTimelineSnapshot({
+        ns.TimelineBuilder:SetLastSnapshot({
             duration = 18.0,
             grandTotal = previewTotal,
             damageTracks = dmgTracks,
@@ -1939,17 +1053,35 @@ local BLIZZARD_DAMAGE_FCT_CVARS = {
     "floatingCombatTextPetMeleeDamage",
 }
 
--- Restores Blizzard FCT CVars ONLY if Combee previously modified & saved them (maximizes compatibility with other FCT addons!)
+local fctDeferFrame = nil
+
+local function DeferBlizzardFCTApply()
+    if not fctDeferFrame then
+        fctDeferFrame = CreateFrame("Frame")
+        fctDeferFrame:SetScript("OnEvent", function(f)
+            if not ns.IsInCombatLockdown() then
+                f:UnregisterEvent("PLAYER_REGEN_ENABLED")
+                ns.ApplyBlizzardFCTSetting()
+            end
+        end)
+    end
+    ns.SafeRegister(fctDeferFrame, "PLAYER_REGEN_ENABLED")
+end
+
+-- Restores Blizzard FCT CVars ONLY if Combee previously modified & saved them
 function ns.RestoreBlizzardFCTIfSaved()
     local db = ns.db
     if not db or type(db.savedBlizzardFCTCVars) ~= "table" or next(db.savedBlizzardFCTCVars) == nil then
         return
     end
+    if ns.IsInCombatLockdown() then
+        DeferBlizzardFCTApply()
+        return
+    end
     for _, cvar in ipairs(BLIZZARD_DAMAGE_FCT_CVARS) do
         local saved = db.savedBlizzardFCTCVars[cvar]
         if saved ~= nil and ns.GetCVarSafe(cvar) ~= nil then
-            local restore = (saved == "0") and "1" or saved
-            ns.SetCVarSafe(cvar, restore)
+            ns.SetCVarSafe(cvar, saved)
         end
     end
     wipe(db.savedBlizzardFCTCVars)
@@ -1961,6 +1093,10 @@ function ns.ApplyBlizzardFCTSetting()
     if type(db.savedBlizzardFCTCVars) ~= "table" then
         db.savedBlizzardFCTCVars = {}
     end
+    if ns.IsInCombatLockdown() then
+        DeferBlizzardFCTApply()
+        return
+    end
 
     -- Never hide or overwrite Blizzard FCT CVars when the Combat Feeds feature is disabled!
     if not ns.IsFeatureActive("feeds") then
@@ -1971,7 +1107,7 @@ function ns.ApplyBlizzardFCTSetting()
     if db.hideBlizzardDamage then
         for _, cvar in ipairs(BLIZZARD_DAMAGE_FCT_CVARS) do
             local cur = ns.GetCVarSafe(cvar)
-            if cur ~= nil then
+            if cur ~= nil and cur ~= "0" then
                 if db.savedBlizzardFCTCVars[cvar] == nil then
                     db.savedBlizzardFCTCVars[cvar] = cur
                 end
@@ -2031,7 +1167,6 @@ function ns.FlushCombatDebugLog()
 end
 
 function ns.StartCombatDebugLog(now)
-    -- If rapid re-combat occurred within 0.20s before the post-combat timer flushed, flush first!
     if #debugBuffer > 0 and ns.IsDebug() then
         ns.FlushCombatDebugLog()
     end
@@ -2094,14 +1229,12 @@ boot:RegisterEvent("PLAYER_LOGIN")
 
 local function MigrateLegacySavedState(rawDB)
     if type(rawDB) ~= "table" then return end
-    -- Migrate legacy showCombatSummary checkbox into the new `combatSummary` global feature toggle
     if rawDB.showCombatSummary == false then
         rawDB.features = (type(rawDB.features) == "table") and rawDB.features or {}
         if rawDB.features.combatSummary == nil then
             rawDB.features.combatSummary = false
         end
     end
-    -- Migrate prior docked DoT / Summary position relative to a customized main feed position
     if rawDB.x ~= nil and rawDB.dotX == nil then
         local basePt = (type(rawDB.point) == "string" and rawDB.point) or "CENTER"
         local baseRel = (type(rawDB.relativePoint) == "string" and rawDB.relativePoint) or basePt
@@ -2124,7 +1257,6 @@ local function MigrateLegacySavedState(rawDB)
             rawDB.summaryY = baseY - 75
         end
     end
-    -- Migrate legacy string `lastInstanceKey` to structured `lastInstance` table
     if rawDB.lastInstance == nil and type(rawDB.lastInstanceKey) == "string" then
         local mStr, dStr, rest = rawDB.lastInstanceKey:match("^(%d+):(%d+):(.+)$")
         if mStr then
@@ -2228,7 +1360,8 @@ boot:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "PLAYER_LOGIN" then
         EnsureDBInitialized()
         BootstrapFeatures()
-        if ns.Options and ns.Options.OnLogin then ns.Options:OnLogin() end
+        if ns.MinimapButton and ns.MinimapButton.Bootstrap then ns.MinimapButton:Bootstrap() end
+        if ns.Options and ns.Options.Bootstrap then ns.Options:Bootstrap() end
     end
 end)
 
@@ -2272,6 +1405,10 @@ SlashCmdList["COMBEE"] = function(raw)
     if cmd == "" or cmd == "options" or cmd == "config" then
         if ns.Options then ns.Options:Toggle() end
     elseif cmd == "unlock" or cmd == "move" then
+        if ns.IsInCombatLockdown() or ns.IsCombatActive() then
+            ns.Print("Cannot unlock overlays during combat.")
+            return
+        end
         if not ns.IsFeatureActive("feeds") and not ns.IsFeatureActive("combatSummary") then
             ns.WarnFeaturesInactive({ "feeds", "combatSummary" }, "Combat Feeds / Summary")
             return

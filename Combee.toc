@@ -9,15 +9,27 @@
 ## SavedVariables: CombeeDB
 
 Core.lua
+UIKit.lua
+UIControls.lua
 SpellCatalog.lua
 CombatEvents.lua
 CombatLedger.lua
 BuffImpact.lua
+ActorCombatState.lua
+NativeMeterBridge.lua
+AttributionResolver.lua
 CombatController.lua
+TimelineBuilder.lua
+TimelineTracksView.lua
+TimelineGraphView.lua
+Timeline.lua
+ScrollingFeed.lua
 Feed.lua
 DotFeed.lua
+CooldownTracker.lua
 CooldownFeed.lua
 CombatSummary.lua
-Timeline.lua
+CombatHistory.lua
 DamageMeter.lua
+MinimapButton.lua
 Options.lua

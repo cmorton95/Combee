@@ -1,16 +1,16 @@
 local ADDON, ns = ...
 
 --------------------------------------------------------------------------------
--- SpellCatalog — Domain Knowledge & Pure Classification Service
+-- SpellCatalog — Domain Knowledge & Pure Classification Service (OOP Class)
 -- Centralizes spell schools, DoT/Trap/Channel cadence metadata, proc auras,
--- equipment on-hit/extra-attack rules, and C_DamageMeter spell resolution.
+-- damage scaling buckets, and equipment on-hit/extra-attack rules.
 --------------------------------------------------------------------------------
-local SpellCatalog = {}
-ns.SpellCatalog = SpellCatalog
-
 local CleanSpellName = ns.CleanSpellName
 
-local KNOWN_PROC_AURAS = {
+local SpellCatalogClass = ns.Class("SpellCatalog")
+ns.SpellCatalogClass = SpellCatalogClass
+
+SpellCatalogClass.KNOWN_PROC_AURAS = {
     -- Hunter
     ["Quick Strikes"]         = true,
     ["Quick Shots"]           = true,
@@ -63,17 +63,15 @@ local KNOWN_PROC_AURAS = {
     ["Lightning Speed"]       = true,
     ["Unstable Power"]        = true,
 }
-SpellCatalog.KNOWN_PROC_AURAS = KNOWN_PROC_AURAS
-ns.KNOWN_PROC_AURAS = KNOWN_PROC_AURAS
 
-SpellCatalog.STACK_CONSUMING_PROCS = {
+SpellCatalogClass.STACK_CONSUMING_PROCS = {
     ["Flurry"]           = true,
     ["Maelstrom Weapon"] = true,
     ["Tidal Waves"]      = true,
     ["Serendipity"]      = true,
 }
 
-SpellCatalog.REACTIVE_SPELL_NAMES = {
+SpellCatalogClass.REACTIVE_SPELL_NAMES = {
     "Mongoose Bite",
     "Counterattack",
     "Overpower",
@@ -82,14 +80,14 @@ SpellCatalog.REACTIVE_SPELL_NAMES = {
     "Victory Rush",
 }
 
-SpellCatalog.EXTRA_ATTACK_ITEMS = {
+SpellCatalogClass.EXTRA_ATTACK_ITEMS = {
     { match = "Thrash Blade",    label = "Thrash",              swings = 1 },
     { match = "Flurry Axe",      label = "Flurry Axe",          swings = 1 },
     { match = "Ironfoe",         label = "Fury of Forgewright", swings = 2 },
     { match = "Hand of Justice", label = "Hand of Justice",     swings = 1 },
 }
 
-SpellCatalog.EXTRA_ATTACK_PROC_SWINGS = {
+SpellCatalogClass.EXTRA_ATTACK_PROC_SWINGS = {
     ["Thrash"]               = 1,
     ["Flurry Axe"]           = 1,
     ["Fury of Forgewright"]  = 2,
@@ -99,7 +97,7 @@ SpellCatalog.EXTRA_ATTACK_PROC_SWINGS = {
     ["Windfury Weapon"]      = 2,
 }
 
-SpellCatalog.WEAPON_ENCHANT_PATTERNS = {
+SpellCatalogClass.WEAPON_ENCHANT_PATTERNS = {
     { match = "flametongue",    name = "Flametongue Weapon", school = 4  },
     { match = "fiery weapon",   name = "Fiery Weapon",       school = 4  },
     { match = "fiery blaze",    name = "Fiery Blaze",        school = 4  },
@@ -110,14 +108,14 @@ SpellCatalog.WEAPON_ENCHANT_PATTERNS = {
     { match = "shadow oil",     name = "Shadow Oil",         school = 32 },
 }
 
-SpellCatalog.NEXT_MELEE_SPELLS = {
+SpellCatalogClass.NEXT_MELEE_SPELLS = {
     ["Raptor Strike"] = true,
     ["Heroic Strike"] = true,
     ["Cleave"]        = true,
     ["Maul"]          = true,
 }
 
-SpellCatalog.REFLECT_BUFFS_BY_SCHOOL = {
+SpellCatalogClass.REFLECT_BUFFS_BY_SCHOOL = {
     [2] = { -- Holy
         { name = "Blessing of Sanctuary",         requiresBlock = true },
         { name = "Greater Blessing of Sanctuary", requiresBlock = true },
@@ -135,7 +133,15 @@ SpellCatalog.REFLECT_BUFFS_BY_SCHOOL = {
     },
 }
 
-SpellCatalog.ONHIT_SEAL_BUFFS = {
+local REFLECT_BUFF_NAMES = {}
+for _, list in pairs(SpellCatalogClass.REFLECT_BUFFS_BY_SCHOOL) do
+    for i = 1, #list do
+        REFLECT_BUFF_NAMES[list[i].name] = true
+    end
+end
+SpellCatalogClass.REFLECT_BUFF_NAMES = REFLECT_BUFF_NAMES
+
+SpellCatalogClass.ONHIT_SEAL_BUFFS = {
     "Seal of Righteousness",
     "Seal of Command",
     "Seal of Blood",
@@ -145,13 +151,28 @@ SpellCatalog.ONHIT_SEAL_BUFFS = {
     "Seal of Justice",
 }
 
-SpellCatalog.IGNORED_PROC_CASTS = {
+local ONHIT_MAGIC_PROCS = {}
+for i = 1, #SpellCatalogClass.WEAPON_ENCHANT_PATTERNS do
+    ONHIT_MAGIC_PROCS[SpellCatalogClass.WEAPON_ENCHANT_PATTERNS[i].name] = true
+end
+for i = 1, #SpellCatalogClass.ONHIT_SEAL_BUFFS do
+    ONHIT_MAGIC_PROCS[SpellCatalogClass.ONHIT_SEAL_BUFFS[i]] = true
+end
+SpellCatalogClass.ONHIT_MAGIC_PROCS = ONHIT_MAGIC_PROCS
+
+local TRAP_SPELLS = {
+    ["Immolation Trap"] = true,
+    ["Explosive Trap"]  = true,
+}
+SpellCatalogClass.TRAP_SPELLS = TRAP_SPELLS
+
+SpellCatalogClass.IGNORED_PROC_CASTS = {
     ["Attack"] = true,
     ["Wand"]   = true,
     ["Melee"]  = true,
 }
 
-SpellCatalog.NON_DAMAGING_PET_CASTS = {
+SpellCatalogClass.NON_DAMAGING_PET_CASTS = {
     ["Growl"]               = true,
     ["Furious Howl"]        = true,
     ["Dash"]                = true,
@@ -177,7 +198,7 @@ SpellCatalog.NON_DAMAGING_PET_CASTS = {
     ["Seduction"]           = true,
 }
 
-SpellCatalog.MISS_LABELS = {
+SpellCatalogClass.MISS_LABELS = {
     MISS    = "Miss",
     DODGE   = "Dodge",
     PARRY   = "Parry",
@@ -195,8 +216,7 @@ local RANGED_AUTO = {
     ["Shoot"]     = true,
     ["Throw"]     = true,
 }
-SpellCatalog.RANGED_AUTO = RANGED_AUTO
-ns.RANGED_AUTO = RANGED_AUTO
+SpellCatalogClass.RANGED_AUTO = RANGED_AUTO
 
 local RANGED_ABILITIES = {
     ["Aimed Shot"]     = 1,
@@ -211,16 +231,16 @@ local RANGED_ABILITIES = {
     ["Serpent Sting"]  = 8,
     ["Black Arrow"]    = 32,
     ["Wyvern Sting"]   = 8,
+    ["Volley"]         = 64,
 }
-SpellCatalog.RANGED_ABILITIES = RANGED_ABILITIES
-ns.RANGED_ABILITIES = RANGED_ABILITIES
+SpellCatalogClass.RANGED_ABILITIES = RANGED_ABILITIES
 
 local MELEE_AUTO = {
     ["Melee"]     = true,
     ["Main Hand"] = true,
     ["Off Hand"]  = true,
 }
-SpellCatalog.MELEE_AUTO = MELEE_AUTO
+SpellCatalogClass.MELEE_AUTO = MELEE_AUTO
 
 local MELEE_ABILITIES = {
     ["Raptor Strike"]            = 1,
@@ -270,10 +290,9 @@ local MELEE_ABILITIES = {
     ["Mangle (Cat)"]             = 1,
     ["Mangle (Bear)"]            = 1,
 }
-SpellCatalog.MELEE_ABILITIES = MELEE_ABILITIES
-ns.MELEE_ABILITIES = MELEE_ABILITIES
+SpellCatalogClass.MELEE_ABILITIES = MELEE_ABILITIES
 
-local KNOWN_BUFF_DEFAULTS = {
+SpellCatalogClass.KNOWN_BUFF_DEFAULTS = {
     ["Rapid Fire"]                    = { meleeHaste = 0.40, rangedHaste = 0.40, duration = 15 },
     ["Quick Shots"]                   = { rangedHaste = 0.30, duration = 12 },
     ["Quick Strikes"]                 = { meleeHaste = 0.30, duration = 12 },
@@ -304,10 +323,8 @@ local KNOWN_BUFF_DEFAULTS = {
     ["Blessing of Kings"]             = { statPct = 0.10 },
     ["Greater Blessing of Kings"]     = { statPct = 0.10 },
 }
-SpellCatalog.KNOWN_BUFF_DEFAULTS = KNOWN_BUFF_DEFAULTS
-ns.KNOWN_BUFF_DEFAULTS = KNOWN_BUFF_DEFAULTS
 
-SpellCatalog.EXCLUSIVE_BUFF_GROUPS = {
+SpellCatalogClass.EXCLUSIVE_BUFF_GROUPS = {
     "^Aspect of ",
     " Aura$",
     "^Seal of ",
@@ -318,17 +335,19 @@ SpellCatalog.EXCLUSIVE_BUFF_GROUPS = {
 
 -- Known DoT / Trap / Channel metadata:
 -- school (1=Phys, 2=Holy, 4=Fire, 8=Nature, 16=Frost, 32=Shadow, 64=Arcane)
+-- Note: Traps separate `armDuration` (ground placement TTL) from active burn `duration`.
 local DOT_SPELL_META = {
     -- Hunter
     ["Serpent Sting"]           = { school = 8,  period = 3.0, duration = 17 },
     ["Wyvern Sting"]            = { school = 8,  period = 2.0, duration = 14 },
     ["Explosive Shot"]          = { school = 4,  period = 1.0, duration = 3.5, hasDirectHit = true },
-    ["Immolation Trap"]         = { school = 4,  period = 3.0, duration = 75, isTrap = true, isAoE = true },
-    ["Immolation Trap Effect"]  = { school = 4,  period = 3.0, duration = 17, isTrap = true, isAoE = true },
-    ["Explosive Trap"]          = { school = 4,  period = 2.0, duration = 75, isTrap = true, isAoE = true },
-    ["Explosive Trap Effect"]   = { school = 4,  period = 2.0, duration = 22, isTrap = true, isAoE = true },
+    ["Immolation Trap"]         = { school = 4,  period = 3.0, duration = 17, armDuration = 75, isTrap = true, isAoE = true },
+    ["Immolation Trap Effect"]  = { school = 4,  period = 3.0, duration = 17, armDuration = 75, isTrap = true, isAoE = true },
+    ["Explosive Trap"]          = { school = 4,  period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true },
+    ["Explosive Trap Effect"]   = { school = 4,  period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true },
     ["Black Arrow"]             = { school = 32, period = 3.0, duration = 17 },
     ["Piercing Shots"]          = { school = 1,  period = 1.0, duration = 9  },
+    ["Volley"]                  = { school = 64, period = 1.0, duration = 6.5, isChannel = true, isAoE = true },
     -- Priest
     ["Shadow Word: Pain"]       = { school = 32, period = 3.0, duration = 26 },
     ["Devouring Plague"]        = { school = 32, period = 3.0, duration = 26 },
@@ -377,15 +396,47 @@ local DOT_SPELL_META = {
     ["Flame Shock"]             = { school = 4,  period = 3.0, duration = 14,  hasDirectHit = true },
     ["Searing Totem"]           = { school = 4,  period = 2.2, duration = 60, isAoE = true },
     ["Magma Totem"]             = { school = 4,  period = 2.0, duration = 22, isAoE = true },
+    ["Fire Nova Totem"]         = { school = 4,  period = 4.0, duration = 2.0, armDuration = 6.5, isTrap = true, isAoE = true },
     -- Paladin
     ["Consecration"]            = { school = 2,  period = 1.0, duration = 10, isAoE = true },
     ["Holy Vengeance"]          = { school = 2,  period = 3.0, duration = 17 },
     ["Blood Corruption"]        = { school = 2,  period = 3.0, duration = 17 },
+    -- Death Knight / Misc
+    ["Death and Decay"]         = { school = 32, period = 1.0, duration = 11, isAoE = true },
+    ["Mind Sear"]               = { school = 32, period = 1.0, duration = 5.5, isChannel = true, isAoE = true },
 }
 
+-- Instant / direct multi-target AoE spells (allowed to claim hits across multiple
+-- enemy nameplates within a brief wave window after the cast).
+local AOE_DIRECT_SPELLS = {
+    ["Multi-Shot"]       = true,
+    ["Whirlwind"]        = true,
+    ["Cleave"]           = true,
+    ["Thunder Clap"]     = true,
+    ["Swipe"]            = true,
+    ["Swipe (Bear)"]     = true,
+    ["Swipe (Cat)"]      = true,
+    ["Arcane Explosion"] = true,
+    ["Blast Wave"]       = true,
+    ["Cone of Cold"]     = true,
+    ["Dragon's Breath"]  = true,
+    ["Frost Nova"]       = true,
+    ["Flamestrike"]      = true,
+    ["Holy Nova"]        = true,
+    ["Chain Lightning"]  = true,
+    ["Fire Nova"]        = true,
+    ["Holy Wrath"]       = true,
+    ["Divine Storm"]     = true,
+    ["Avenger's Shield"] = true,
+    ["Shadowfury"]       = true,
+    ["Shadowflame"]      = true,
+    ["Fan of Knives"]    = true,
+}
+SpellCatalogClass.AOE_DIRECT_SPELLS = AOE_DIRECT_SPELLS
+
 local DOT_NAME_PATTERNS = {
-    { "Immolation Trap", { school = 4, period = 3.0, duration = 75, isTrap = true, isAoE = true } },
-    { "Explosive Trap",  { school = 4, period = 2.0, duration = 75, isTrap = true, isAoE = true } },
+    { "Immolation Trap", { school = 4, period = 3.0, duration = 17, armDuration = 75, isTrap = true, isAoE = true } },
+    { "Explosive Trap",  { school = 4, period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true } },
     { "Serpent Sting",   { school = 8, period = 3.0, duration = 17 } },
     { "Deadly Poison",   { school = 8, period = 3.0, duration = 14 } },
     { "Deep Wound",      { school = 1, period = 3.0, duration = 14 } },
@@ -454,6 +505,7 @@ local SPELL_SCHOOLS = {
     ["Thunderstorm"]               = 8,
     ["Lava Burst"]                 = 4,
     ["Fire Nova"]                  = 4,
+    ["Fire Nova Totem"]            = 4,
     ["Flametongue Weapon"]         = 4,
     ["Frost Shock"]                = 16,
     ["Frostbrand Weapon"]          = 16,
@@ -468,6 +520,7 @@ local SPELL_SCHOOLS = {
     ["Fiery Blaze"]                = 4,
     ["Frost Oil"]                  = 16,
     ["Shadow Oil"]                 = 32,
+    ["Oil of Immolation"]          = 4,
 }
 
 local PASSIVE_DAMAGE_SPELLS = {
@@ -504,6 +557,7 @@ local PASSIVE_DAMAGE_SPELLS = {
     ["Molten Armor"]                  = true,
     ["Searing Totem"]                 = true,
     ["Magma Totem"]                   = true,
+    ["Fire Nova Totem"]               = true,
 }
 
 local NON_DAMAGING_SPELLS = {
@@ -525,7 +579,7 @@ local NON_DAMAGING_SPELLS = {
     ["Growl"] = true, ["Hibernate"] = true, ["Soothe Animal"] = true,
     ["Healing Wave"] = true, ["Lesser Healing Wave"] = true, ["Chain Heal"] = true,
     ["Water Shield"] = true, ["Earth Shield"] = true, ["Ghost Wolf"] = true,
-    ["Bloodlust"] = true, ["Heroism"] = true, ["Fire Nova Totem"] = true,
+    ["Bloodlust"] = true, ["Heroism"] = true,
     ["Arcane Intellect"] = true, ["Arcane Brilliance"] = true, ["Ice Barrier"] = true,
     ["Mana Shield"] = true, ["Ice Block"] = true, ["Blink"] = true, ["Evocation"] = true,
     ["Polymorph"] = true, ["Remove Lesser Curse"] = true, ["Presence of Mind"] = true, ["Arcane Power"] = true,
@@ -563,14 +617,28 @@ local DESC_SCHOOL_KEYWORDS = {
     { "physical damage", 1 },
 }
 
-local spellDotDescCache = {}
+function SpellCatalogClass:Init()
+    self.spellDotDescCache = {}
+end
 
-function SpellCatalog:GetDotMeta(spellName)
+function SpellCatalogClass:IsAutoAttackName(spellName)
+    if not spellName then return false end
+    return MELEE_AUTO[spellName] == true or RANGED_AUTO[spellName] == true or spellName == "Pet" or spellName == "Pet: Attack"
+end
+
+function SpellCatalogClass:IsAoEDirectSpell(spellName)
+    if not spellName then return false end
+    local clean = CleanSpellName(spellName) or spellName
+    return AOE_DIRECT_SPELLS[spellName] == true or AOE_DIRECT_SPELLS[clean] == true
+end
+
+function SpellCatalogClass:GetDotMeta(spellName)
     if not spellName then return nil end
     local clean = CleanSpellName(spellName)
     if DOT_SPELL_META[spellName] then return DOT_SPELL_META[spellName] end
     if clean and DOT_SPELL_META[clean] then return DOT_SPELL_META[clean] end
-    for _, pat in ipairs(DOT_NAME_PATTERNS) do
+    for i = 1, #DOT_NAME_PATTERNS do
+        local pat = DOT_NAME_PATTERNS[i]
         if spellName:find(pat[1], 1, true) then
             return pat[2]
         end
@@ -578,7 +646,7 @@ function SpellCatalog:GetDotMeta(spellName)
     return nil
 end
 
-function SpellCatalog:GetKnownSchool(spellName)
+function SpellCatalogClass:GetKnownSchool(spellName)
     if not spellName then return nil end
     local clean = CleanSpellName(spellName) or spellName
     local dotMeta = self:GetDotMeta(clean)
@@ -590,16 +658,29 @@ function SpellCatalog:GetKnownSchool(spellName)
     return nil
 end
 
-function SpellCatalog:ClassifyDamageBucket(canonName, school)
+function SpellCatalogClass:ClassifyDamageBucket(canonName, school, isPeriodic, via)
     if MELEE_AUTO[canonName] then return "meleeAuto" end
     if RANGED_AUTO[canonName] then return "rangedAuto" end
+    if TRAP_SPELLS[canonName] then return "rangedTrap" end
     if RANGED_ABILITIES[canonName] then return "rangedAbility" end
     if MELEE_ABILITIES[canonName] then return "meleeAbility" end
-    if (school or 1) > 1 then return "spell" end
+    if via == "reflect_buff" or REFLECT_BUFF_NAMES[canonName] then
+        return "reflectMagic"
+    end
+    if via == "onhit_buff" or ONHIT_MAGIC_PROCS[canonName] then
+        return "meleeOnHitMagic"
+    end
+    if (school or 1) > 1 then
+        local dotMeta = self:GetDotMeta(canonName)
+        if isPeriodic or (dotMeta and (not dotMeta.isChannel) and (not dotMeta.hasDirectHit)) then
+            return "periodicSpell"
+        end
+        return "castSpell"
+    end
     return "meleeAbility"
 end
 
-function SpellCatalog:IsNonDamaging(name)
+function SpellCatalogClass:IsNonDamaging(name)
     if not name then return true end
     if NON_DAMAGING_SPELLS[name] then return true end
     if name:find("^Blessing of ") or name:find("^Greater Blessing of ") then return true end
@@ -607,16 +688,16 @@ function SpellCatalog:IsNonDamaging(name)
     if name:find("^Track ") or name:find("^Find ") or name:find("^Sense ") then return true end
     if name:find(" Stance$") or name:find(" Form$") or name:find(" Presence$") then return true end
     if name:find(" Armor$") or name:find(" Shout$") then return true end
-    if name:find(" Totem$") and not (name:find("Searing", 1, true) or name:find("Magma", 1, true)) then
+    if name:find(" Totem$") and not (name:find("Searing", 1, true) or name:find("Magma", 1, true) or name:find("Fire Nova", 1, true)) then
         return true
     end
     return false
 end
 
-function SpellCatalog:InferDotMetaFromDescription(spellID)
+function SpellCatalogClass:InferDotMetaFromDescription(spellID)
     local sid = ns.SafeNumber(spellID)
     if not sid then return nil end
-    local cached = spellDotDescCache[sid]
+    local cached = self.spellDotDescCache[sid]
     if cached ~= nil then
         if cached ~= false then
             return cached
@@ -640,19 +721,20 @@ function SpellCatalog:InferDotMetaFromDescription(spellID)
         or low:find("burns? .*for .*damage over")
         or low:find("bleed.*damage over")
     if not isPeriodicDmg then
-        spellDotDescCache[sid] = false
+        self.spellDotDescCache[sid] = false
         return nil
     end
 
     local school = nil
-    for _, kw in ipairs(DESC_SCHOOL_KEYWORDS) do
+    for i = 1, #DESC_SCHOOL_KEYWORDS do
+        local kw = DESC_SCHOOL_KEYWORDS[i]
         if low:find(kw[1], 1, true) then
             school = kw[2]
             break
         end
     end
     if not school then
-        spellDotDescCache[sid] = false
+        self.spellDotDescCache[sid] = false
         return nil
     end
 
@@ -663,11 +745,11 @@ function SpellCatalog:InferDotMetaFromDescription(spellID)
         period = math.max(1.0, math.min(6.0, period)),
         duration = math.max(6, math.min(60, dur + 2)),
     }
-    spellDotDescCache[sid] = meta
+    self.spellDotDescCache[sid] = meta
     return meta
 end
 
-function SpellCatalog:ClassifyDot(spellName, spellID)
+function SpellCatalogClass:ClassifyDot(spellName, spellID)
     if not spellName then return false, nil, nil end
     local meta = self:GetDotMeta(spellName)
     if meta then
@@ -685,7 +767,7 @@ function SpellCatalog:ClassifyDot(spellName, spellID)
     return false, nil, nil
 end
 
-function SpellCatalog:GetTimelineMeta(spellName)
+function SpellCatalogClass:GetTimelineMeta(spellName)
     if not spellName then return nil end
     local clean = CleanSpellName(spellName) or spellName
     local dotMeta = self:GetDotMeta(clean)
@@ -722,7 +804,7 @@ local function IsTrapOrTotemNonPet(creature, spellName)
     return false
 end
 
-function SpellCatalog:IsPetDamageSpell(sp, spellName)
+function SpellCatalogClass:IsPetDamageSpell(sp, spellName)
     local creature = ns.SafeString(sp.creatureName)
     if IsTrapOrTotemNonPet(creature, spellName) then
         return false
@@ -738,103 +820,4 @@ function SpellCatalog:IsPetDamageSpell(sp, spellName)
     return false
 end
 
-function SpellCatalog:ResolveNativeCombatSpells(combatSpells, actorTotal, isLocalPlayer)
-    if not combatSpells then
-        return {}, 0, 0, false
-    end
-    local filterPets = ns.db and ns.db.filterPetHits == true
-    local byName = {}
-    local filteredSum = 0
-    local rawAllSum = 0
-
-    for i = 1, #combatSpells do
-        local sp = combatSpells[i]
-        if ns.IsSecret(sp) then
-            return nil, 0, 0, true
-        end
-        if type(sp) == "table" then
-            if ns.IsSecret(sp.spellID) or ns.IsSecret(sp.totalAmount) then
-                return nil, 0, 0, true
-            end
-            local sid = ns.SafeNumber(sp.spellID)
-            local total = ns.SafeNumber(sp.totalAmount)
-            if sid and total and total > 0 then
-                rawAllSum = rawAllSum + total
-                local rawName, icon
-                if sid == ns.SPELL_AUTO_ATTACK then
-                    rawName = "Melee"
-                    icon = isLocalPlayer and ns.GetMainHandIcon() or 135274
-                elseif sid == ns.SPELL_AUTO_SHOT then
-                    rawName = "Auto Shot"
-                    icon = isLocalPlayer and ns.GetRangedIcon() or 135498
-                else
-                    rawName, icon = ns.GetSpellInfoSafe(sid)
-                end
-
-                if rawName then
-                    local isPet = self:IsPetDamageSpell(sp, rawName)
-                    if not (isPet and filterPets) then
-                        local isDot, dotSchool, cleanName, school
-                        if isPet then
-                            isDot = false
-                            local basePetName = CleanSpellName(rawName) or rawName
-                            cleanName = (sid == ns.SPELL_AUTO_ATTACK or basePetName == "Melee") and "Pet" or ("Pet: " .. basePetName)
-                            icon = isLocalPlayer and ns.GetPetIconSafe() or (icon or 132161)
-                            school = self:GetKnownSchool(basePetName) or 1
-                        else
-                            isDot, dotSchool = self:ClassifyDot(rawName, sid)
-                            cleanName = CleanSpellName(rawName) or rawName
-                            school = dotSchool or self:GetKnownSchool(cleanName) or 1
-                        end
-
-                        filteredSum = filteredSum + total
-                        local cleanIcon = ns.SafeNumber(icon) or ns.SafeString(icon)
-                        local bucket = byName[cleanName]
-                        if not bucket then
-                            byName[cleanName] = {
-                                name = cleanName,
-                                icon = cleanIcon,
-                                total = total,
-                                school = school,
-                                isDot = isDot and true or false,
-                                isPet = isPet and true or false,
-                            }
-                        else
-                            bucket.total = bucket.total + total
-                            if not bucket.icon and cleanIcon then bucket.icon = cleanIcon end
-                            if isDot then bucket.isDot = true end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    local roundedFiltered = math.floor(filteredSum + 0.5)
-    local denom = ((not filterPets) and actorTotal and actorTotal > 0) and actorTotal or roundedFiltered
-    local entries = {}
-    for _, entry in pairs(byName) do
-        entry.total = math.floor(entry.total + 0.5)
-        entry.pct = (denom > 0) and ((entry.total / denom) * 100) or 0
-        entries[#entries + 1] = entry
-    end
-    table.sort(entries, function(a, b)
-        if a.total ~= b.total then return a.total > b.total end
-        return (a.name or "") < (b.name or "")
-    end)
-
-    return entries, roundedFiltered, math.floor(rawAllSum + 0.5), false
-end
-
--- Namespace convenience delegates (listed in service exports for clean feature unmount)
-function ns.IsNonDamagingSpell(name)
-    return SpellCatalog:IsNonDamaging(name)
-end
-
-function ns.GetSpellTimelineMeta(spellName)
-    return SpellCatalog:GetTimelineMeta(spellName)
-end
-
-function ns.ResolveNativeCombatSpells(combatSpells, actorTotal, isLocalPlayer)
-    return SpellCatalog:ResolveNativeCombatSpells(combatSpells, actorTotal, isLocalPlayer)
-end
+ns.SpellCatalog = SpellCatalogClass:New()
