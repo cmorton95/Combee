@@ -341,8 +341,8 @@ local DOT_SPELL_META = {
     ["Serpent Sting"]           = { school = 8,  period = 3.0, duration = 17 },
     ["Wyvern Sting"]            = { school = 8,  period = 2.0, duration = 14 },
     ["Explosive Shot"]          = { school = 4,  period = 1.0, duration = 3.5, hasDirectHit = true },
-    ["Immolation Trap"]         = { school = 4,  period = 3.0, duration = 17, armDuration = 75, isTrap = true, isAoE = true },
-    ["Immolation Trap Effect"]  = { school = 4,  period = 3.0, duration = 17, armDuration = 75, isTrap = true, isAoE = true },
+    ["Immolation Trap"]         = { school = 4,  period = 3.0, duration = 17, armDuration = 75, isTrap = true },
+    ["Immolation Trap Effect"]  = { school = 4,  period = 3.0, duration = 17, armDuration = 75, isTrap = true },
     ["Explosive Trap"]          = { school = 4,  period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true },
     ["Explosive Trap Effect"]   = { school = 4,  period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true },
     ["Black Arrow"]             = { school = 32, period = 3.0, duration = 17 },
@@ -435,7 +435,7 @@ local AOE_DIRECT_SPELLS = {
 SpellCatalogClass.AOE_DIRECT_SPELLS = AOE_DIRECT_SPELLS
 
 local DOT_NAME_PATTERNS = {
-    { "Immolation Trap", { school = 4, period = 3.0, duration = 17, armDuration = 75, isTrap = true, isAoE = true } },
+    { "Immolation Trap", { school = 4, period = 3.0, duration = 17, armDuration = 75, isTrap = true } },
     { "Explosive Trap",  { school = 4, period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true } },
     { "Serpent Sting",   { school = 8, period = 3.0, duration = 17 } },
     { "Deadly Poison",   { school = 8, period = 3.0, duration = 14 } },

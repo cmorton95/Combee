@@ -653,11 +653,12 @@ function DoTEvent:Init(spec)
     self.isTrap       = isTrap
     self.isAoE        = isAoE
     self.hasDirectHit = (meta.hasDirectHit == true)
-    self.phaseLocked  = phaseLocked
-    self.stoppedAt    = nil
-    self.lastPulseAt  = nil
-    self.tickCount    = 0
-    self.tickEventIDs = {}
+    self.phaseLocked   = phaseLocked
+    self.stoppedAt     = nil
+    self.lastPulseAt   = nil
+    self.pulseHitUnits = nil
+    self.tickCount     = 0
+    self.tickEventIDs  = {}
 
     if isTrap or isAoE then
         self.targetKey = "_aoe"
@@ -748,8 +749,10 @@ function DoTEvent:RefreshApplication(now, meta, icon, phaseLocked, explicitExpir
     self.duration    = burnDuration
     self.armDuration = armDuration
     self.expiresAt   = ns.SafeNumber(explicitExpiresAt) or (now + ttl)
-    self.stoppedAt   = nil
-    self.phaseLocked = locked
+    self.stoppedAt     = nil
+    self.phaseLocked   = locked
+    self.lastPulseAt   = nil
+    if self.pulseHitUnits then wipe(self.pulseHitUnits) end
     if icon then
         self.icon = ns.SafeNumber(icon) or ns.SafeString(icon) or self.icon
     end
@@ -764,14 +767,21 @@ function DoTEvent:RefreshApplication(now, meta, icon, phaseLocked, explicitExpir
     end
 end
 
-function DoTEvent:AdvanceTickPhase(now)
+function DoTEvent:AdvanceTickPhase(now, signalUnit)
     local period = math.max(0.25, self.period or (self.isChannel and 1.0 or 3.0))
     local wasLocked = self.phaseLocked
-    local inSameAoEWave = (self.isAoE or self.isTrap) and self.lastPulseAt and (now - self.lastPulseAt) <= 0.45
+    local inSameAoEWave = self.isAoE and self.lastPulseAt and (now - self.lastPulseAt) <= 0.45
     self.phaseLocked = true
     if not inSameAoEWave then
         self.lastPulseAt = now
         self.nextTickAt = now + period
+        if self.pulseHitUnits then
+            wipe(self.pulseHitUnits)
+        end
+    end
+    if self.isAoE and signalUnit then
+        self.pulseHitUnits = self.pulseHitUnits or {}
+        self.pulseHitUnits[signalUnit] = true
     end
     if self.isTrap and not wasLocked then
         self.expiresAt = now + (self.duration or 22)
@@ -824,6 +834,28 @@ function DoTEvent:SpawnInitialMissEvent(signal, now)
     })
 end
 
+local function HasPlayerHarmfulAuraOrSecret(unit, spellName)
+    if not unit or not spellName or not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then
+        return true
+    end
+    local cleanWant = CleanSpellName(spellName) or spellName
+    for i = 1, 20 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL|PLAYER")
+        if not ok then return true end
+        if ns.IsSecret(aura) then return true end
+        if not aura then break end
+        if ns.IsSecret(aura.name) then return true end
+        local aName = ns.SafeString(aura.name)
+        if aName then
+            local cleanA = CleanSpellName(aName) or aName
+            if cleanA == cleanWant or aName == spellName then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit)
     if not self:IsAlive(now) then
         return nil
@@ -832,11 +864,14 @@ function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit)
         return nil
     end
 
-    -- Multi-target AoE / Trap wave: allow all enemies hit in the same pulse (<= 0.45s)
-    -- to match without fighting the next-pulse timer!
-    if (self.isAoE or self.isTrap) and self.lastPulseAt then
+    -- Multi-target AoE wave: allow distinct enemy units hit in the same pulse (<= 0.45s)
+    -- to match, while deduplicating per unit so party spells on the same target can't hijack it.
+    if self.isAoE and self.lastPulseAt then
         local waveAge = now - self.lastPulseAt
         if waveAge >= 0 and waveAge <= 0.45 then
+            if self.pulseHitUnits and signalUnit and self.pulseHitUnits[signalUnit] then
+                return nil
+            end
             return waveAge * 0.5
         end
     end
@@ -854,6 +889,9 @@ function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit)
     local score
     local maxTol
     if self.isTrap and not self.nextTickAt then
+        if (not self.isAoE) and signalUnit and not HasPlayerHarmfulAuraOrSecret(signalUnit, self.spellName) then
+            return nil
+        end
         score = 0.45
         maxTol = 0.80
     else
@@ -884,7 +922,7 @@ function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit)
 end
 
 function DoTEvent:SpawnTickEvent(signal, now, viaOverride)
-    self:AdvanceTickPhase(now)
+    self:AdvanceTickPhase(now, signal.unitTarget)
     local via = viaOverride or (self.isChannel and "channel_tick" or "dot_phase")
     return DoTTickEvent:New({
         timestamp      = now,
