@@ -521,6 +521,20 @@ local SPELL_SCHOOLS = {
     ["Frost Oil"]                  = 16,
     ["Shadow Oil"]                 = 32,
     ["Oil of Immolation"]          = 4,
+    -- Pet Abilities (Hunter / Warlock)
+    ["Bite"]                       = 1,
+    ["Claw"]                       = 1,
+    ["Gore"]                       = 1,
+    ["Smack"]                      = 1,
+    ["Screech"]                    = 1,
+    ["Ravage"]                     = 1,
+    ["Scorpid Poison"]             = 8,
+    ["Lightning Breath"]           = 8,
+    ["Fire Breath"]                = 4,
+    ["Firebolt"]                   = 4,
+    ["Fire Shield"]                = 4,
+    ["Lash of Pain"]               = 32,
+    ["Demonic Brand"]              = 32,
 }
 
 local PASSIVE_DAMAGE_SPELLS = {
