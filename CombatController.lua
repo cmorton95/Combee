@@ -873,6 +873,7 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
 
     local isDot, dotSchool, dotMeta = false, nil, nil
     local recordedCast = nil
+    local extraSwings = SpellCatalog.EXTRA_ATTACK_PROC_SWINGS[name]
     if not nonDamaging then
         isDot, dotSchool, dotMeta = SpellCatalog:ClassifyDot(name, sid)
         if isDot then
@@ -915,7 +916,7 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
                 end
                 self.attribution:InvalidateSchoolAuraScan(dotSchool)
             end
-        elseif self:ShouldQueueDirectPlayerCast(sid, name, manual) then
+        elseif (not extraSwings) and self:ShouldQueueDirectPlayerCast(sid, name, manual) then
             recordedCast = CastEvent:New({
                 timestamp        = now,
                 actorKey         = "player",
@@ -936,9 +937,13 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
     ns.Debug("SPELL_SUCCEEDED id=%d name=%s manual=%s dot=%s", sid, name, tostring(manual), tostring(isDot))
 
     if (not manual) and self:IsStrictlyInCombat() then
-        local extraSwings = SpellCatalog.EXTRA_ATTACK_PROC_SWINGS[name]
         if extraSwings then
-            if not actor:GrantExtraSwings(extraSwings, now) then
+            if actor.hasNativeSwingEvents then
+                if (now - (actor.lastExtraAttackTime or 0)) <= 0.25 then
+                    return
+                end
+                actor.lastExtraAttackTime = now
+            elseif not actor:GrantExtraSwings(extraSwings, now) then
                 return
             end
         end
