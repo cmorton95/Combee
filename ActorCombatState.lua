@@ -478,6 +478,12 @@ function PlayerCombatState:IsPetAttackingTarget()
             end
         end
     end
+    if UnitAffectingCombat then
+        local okC, petInCombat = pcall(UnitAffectingCombat, pUnit)
+        if okC and ns.SafeBool(petInCombat) then
+            return true
+        end
+    end
     return (GetTime() - self.lastPetCastTime) <= 2.5
 end
 
