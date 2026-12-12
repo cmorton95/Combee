@@ -610,6 +610,18 @@ function ns.IsHarmfulSpellSafe(spellID, spellName)
     return nil
 end
 
+function ns.IsMountSpellSafe(spellID)
+    local sid = ns.SafeNumber(spellID)
+    if not sid then return false end
+    if C_MountJournal and C_MountJournal.GetMountFromSpell then
+        local ok, mountID = pcall(C_MountJournal.GetMountFromSpell, sid)
+        if ok and not ns.IsSecret(mountID) and mountID ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
 local spellInfoCache = {}     -- [numericSpellID] = { name, icon, spellID, castTime }
 local spellNameInfoCache = {} -- [spellName]      = { name, icon, spellID, castTime }
 

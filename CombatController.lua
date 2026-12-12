@@ -578,8 +578,13 @@ end
 
 function CombatControllerClass:ShouldQueueDirectPlayerCast(sid, name, manual)
     if SpellCatalog:IsNonDamaging(name) then return false end
+    if ns.IsMountSpellSafe(sid) then return false end
     local harmful = ns.IsHarmfulSpellSafe(sid, name)
     if harmful == true then return true end
+    if SpellCatalog:IsAoEDirectSpell(name) or SpellCatalog:GetKnownSchool(name) ~= nil then
+        return true
+    end
+    if harmful == false then return false end
     if ns.GetActiveEnemyUnit() ~= nil then
         local myName = ns.SafeUnitName("player")
         if myName and self.playerState.lastSentTargetName and self.playerState.lastSentTargetName == myName then
