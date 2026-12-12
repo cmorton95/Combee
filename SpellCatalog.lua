@@ -108,6 +108,12 @@ SpellCatalogClass.WEAPON_ENCHANT_PATTERNS = {
     { match = "shadow oil",     name = "Shadow Oil",         school = 32 },
 }
 
+SpellCatalogClass.ONHIT_TOTEM_BUFFS_BY_SCHOOL = {
+    [4] = {
+        { buff = "Flametongue Totem", name = "Flametongue Weapon" },
+    },
+}
+
 SpellCatalogClass.NEXT_MELEE_SPELLS = {
     ["Raptor Strike"] = true,
     ["Heroic Strike"] = true,
@@ -830,9 +836,34 @@ function SpellCatalogClass:Init()
     self.spellDotDescCache = {}
 end
 
+-- Physical-delivered non-damaging shots/strikes that CAN be dodged/blocked/missed (unlike pure spell marks)
+local PHYSICAL_NON_DAMAGING_ABILITIES = {
+    ["Concussive Shot"]    = "RANGED",
+    ["Scorpid Sting"]      = "RANGED",
+    ["Viper Sting"]        = "RANGED",
+    ["Tranquilizing Shot"] = "RANGED",
+    ["Sunder Armor"]       = "MELEE",
+    ["Disarm"]             = "MELEE",
+    ["Pummel"]             = "MELEE",
+    ["Expose Armor"]       = "MELEE",
+    ["Cheap Shot"]         = "MELEE",
+    ["Kidney Shot"]        = "MELEE",
+    ["Gouge"]              = "MELEE",
+    ["Kick"]               = "MELEE",
+    ["Bash"]               = "MELEE",
+}
+
 function SpellCatalogClass:IsAutoAttackName(spellName)
     if not spellName then return false end
     return MELEE_AUTO[spellName] == true or RANGED_AUTO[spellName] == true or spellName == "Pet" or spellName == "Pet: Attack"
+end
+
+function SpellCatalogClass:IsRangedAbility(spellName)
+    if not spellName then return false end
+    local clean = CleanSpellName(spellName) or spellName
+    return RANGED_ABILITIES[clean] ~= nil
+        or RANGED_AUTO[clean] == true
+        or PHYSICAL_NON_DAMAGING_ABILITIES[clean] == "RANGED"
 end
 
 function SpellCatalogClass:IsPhysicalDeliveredAbility(spellName)
@@ -842,7 +873,7 @@ function SpellCatalogClass:IsPhysicalDeliveredAbility(spellName)
         or RANGED_ABILITIES[clean] ~= nil
         or MELEE_AUTO[clean] == true
         or RANGED_AUTO[clean] == true
-        or (HARMFUL_NON_DAMAGING_SPELLS[clean] == 1)
+        or PHYSICAL_NON_DAMAGING_ABILITIES[clean] ~= nil
 end
 
 function SpellCatalogClass:GetHarmfulNonDamagingSchool(spellName)

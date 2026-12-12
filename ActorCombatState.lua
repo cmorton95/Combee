@@ -236,8 +236,9 @@ end
 local SWING_TYPE_MAIN_HAND = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand) or 0
 local SWING_TYPE_OFF_HAND  = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.OffHand) or 1
 local SWING_TYPE_RANGED    = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.Ranged) or 2
--- PLAYER_SWING fires at swing-animation start; UNIT_COMBAT impact arrives ~0.42s-0.75s later.
-local NATIVE_SWING_TTL     = 0.85
+-- PLAYER_SWING fires at swing-animation start; in 5-man AoE, UNIT_COMBAT portrait combat-text
+-- staggering delays white hits/misses by up to ~0.85s-1.35s on heavily hit targets.
+local NATIVE_SWING_TTL     = 1.40
 
 local function SupportsNativePlayerSwing()
     if Enum and Enum.PlayerSwingType ~= nil then
@@ -286,6 +287,9 @@ function PlayerCombatState:Init(actorKey, unit)
     self.lastPlayerCastTime    = 0
     self.lastHitTakenTime      = 0
     self.lastBlockTime         = 0
+    self.reflectHitCredits     = {} -- [schoolMask] = remaining credits from incoming hits
+    self.reflectBlockCredits   = {} -- [schoolMask] = remaining credits from incoming blocks
+    self.lastWeaponEnchCheckAt = 0
     self.lastReadableHasteTime = 0
 
     self.extraAttackGear       = nil
@@ -374,10 +378,11 @@ function PlayerCombatState:RecordNativeSwing(rawDuration, rawSwingType, now)
     if #q >= 6 then
         table.remove(q, 1)
     end
+    local swingTTL = math.max(1.30, math.min(1.55, ((dur and dur > 0) and dur or NATIVE_SWING_TTL) * 0.92))
     q[#q + 1] = {
         hand      = hand,
         timestamp = t,
-        expiresAt = t + NATIVE_SWING_TTL,
+        expiresAt = t + swingTTL,
         duration  = dur,
     }
     return hand
@@ -952,24 +957,73 @@ function PlayerCombatState:PollReactiveSpells(seedOnly, canEmit)
     return triggered
 end
 
+function PlayerCombatState:RecordIncomingHitTaken(isBlock, now)
+    local t = now or GetTime()
+    if (t - self.lastHitTakenTime) > 0.25 then
+        wipe(self.reflectHitCredits)
+    end
+    self.lastHitTakenTime = t
+    for school in pairs(SpellCatalog.REFLECT_BUFFS_BY_SCHOOL) do
+        self.reflectHitCredits[school] = math.min(4, (self.reflectHitCredits[school] or 0) + 1)
+    end
+    if isBlock then
+        if (t - self.lastBlockTime) > 0.25 then
+            wipe(self.reflectBlockCredits)
+        end
+        self.lastBlockTime = t
+        for school in pairs(SpellCatalog.REFLECT_BUFFS_BY_SCHOOL) do
+            self.reflectBlockCredits[school] = math.min(4, (self.reflectBlockCredits[school] or 0) + 1)
+        end
+    end
+end
+
 function PlayerCombatState:FindReflectSource(schoolMask, now)
     local list = SpellCatalog.REFLECT_BUFFS_BY_SCHOOL[schoolMask]
     if not list then return nil, nil end
-    local tookHitRecently = (now - self.lastHitTakenTime) <= 0.25
-    local blockedRecently = (now - self.lastBlockTime) <= 0.25
+    local tookHitRecently = ((now - self.lastHitTakenTime) <= 0.25) and ((self.reflectHitCredits[schoolMask] or 0) > 0)
+    local blockedRecently = ((now - self.lastBlockTime) <= 0.25) and ((self.reflectBlockCredits[schoolMask] or 0) > 0)
     if not tookHitRecently and not blockedRecently then
         return nil, nil
     end
     for i = 1, #list do
         local entry = list[i]
         if self.preCombatBuffNames[entry.name] then
-            if (not entry.requiresBlock) or blockedRecently then
+            if entry.requiresBlock then
+                if blockedRecently then
+                    self.reflectBlockCredits[schoolMask] = self.reflectBlockCredits[schoolMask] - 1
+                    if (self.reflectHitCredits[schoolMask] or 0) > 0 then
+                        self.reflectHitCredits[schoolMask] = self.reflectHitCredits[schoolMask] - 1
+                    end
+                    local _, icon = ns.GetSpellInfoSafe(entry.name)
+                    return entry.name, icon
+                end
+            elseif tookHitRecently or blockedRecently then
+                if (self.reflectHitCredits[schoolMask] or 0) > 0 then
+                    self.reflectHitCredits[schoolMask] = self.reflectHitCredits[schoolMask] - 1
+                elseif (self.reflectBlockCredits[schoolMask] or 0) > 0 then
+                    self.reflectBlockCredits[schoolMask] = self.reflectBlockCredits[schoolMask] - 1
+                end
                 local _, icon = ns.GetSpellInfoSafe(entry.name)
                 return entry.name, icon
             end
         end
     end
     return nil, nil
+end
+
+local function PlayerHasReadableHelpfulAura(wantName)
+    if not wantName or not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then
+        return false
+    end
+    for i = 1, 40 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+        if not ok or ns.IsSecret(aura) or not aura then break end
+        local aName = ns.SafeString(aura.name)
+        if aName and (aName == wantName or (ns.CleanSpellName(aName) == wantName)) then
+            return true
+        end
+    end
+    return false
 end
 
 function PlayerCombatState:FindOnHitSource(schoolMask, now)
@@ -989,8 +1043,28 @@ function PlayerCombatState:FindOnHitSource(schoolMask, now)
         end
     end
     local ench = self.activeWeaponEnchants[schoolMask]
+    if not ench and (now - self.lastWeaponEnchCheckAt) >= 1.50 then
+        self.lastWeaponEnchCheckAt = now
+        if GetWeaponEnchantInfo then
+            local okE, hasMH, _, _, _, hasOH = pcall(GetWeaponEnchantInfo)
+            if okE and (ns.SafeBool(hasMH) or ns.SafeBool(hasOH)) then
+                self:RefreshWeaponState(true)
+                ench = self.activeWeaponEnchants[schoolMask]
+            end
+        end
+    end
     if ench then
         return ench.name, ench.icon
+    end
+    local totemList = SpellCatalog.ONHIT_TOTEM_BUFFS_BY_SCHOOL[schoolMask]
+    if totemList then
+        for i = 1, #totemList do
+            local tDef = totemList[i]
+            if self.preCombatBuffNames[tDef.buff] or PlayerHasReadableHelpfulAura(tDef.buff) then
+                local _, icon = ns.GetSpellInfoSafe(tDef.name)
+                return tDef.name, icon or ns.GetMainHandIcon()
+            end
+        end
     end
     return nil, nil
 end

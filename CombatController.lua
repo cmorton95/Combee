@@ -2067,6 +2067,7 @@ local function OnEnemySelectionChanged(ctrl, event)
     ctrl.attribution:ResetTargetAuraScans()
     if event == "PLAYER_TARGET_CHANGED" then
         ctrl.ledger:ClearTargetAuraLinks()
+        wipe(ctrl.playerState.pendingNativeSwings)
     end
     if ctrl.playerState:CheckPetMeleeRange(ns.GetActiveEnemyUnit()) ~= true then
         ctrl.playerState.petConfirmedInMelee = false
@@ -2245,13 +2246,9 @@ function CombatControllerClass:InitFrames()
         local d = ns.SafeString(desc)
         local now = GetTime()
         if a == "WOUND" or a == "ABSORB" then
-            ctrl.playerState.lastHitTakenTime = now
-            if d == "BLOCK" then
-                ctrl.playerState.lastBlockTime = now
-            end
+            ctrl.playerState:RecordIncomingHitTaken(d == "BLOCK", now)
         elseif a == "BLOCK" then
-            ctrl.playerState.lastHitTakenTime = now
-            ctrl.playerState.lastBlockTime = now
+            ctrl.playerState:RecordIncomingHitTaken(true, now)
         end
     end)
 

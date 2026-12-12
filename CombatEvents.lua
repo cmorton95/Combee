@@ -479,7 +479,7 @@ function CastEvent:Init(spec)
     if self.isHeal then
         window = self.isAoE and 1.25 or 0.90
     elseif self.missOnly then
-        window = 1.50
+        window = SpellCatalog:IsRangedAbility(self.spellName) and 0.85 or 0.40
     elseif self.isNextMelee then
         window = 0.35
     elseif self.isPet then
@@ -708,11 +708,20 @@ function CastEvent:MatchesDirectSignal(signal, actorState, strictSchoolOnly)
     end
 
     if signal.isMiss then
+        -- Ranged attacks can NEVER be parried in WoW (dodge/block/miss/immune only)
+        if signal.action == "PARRY" and SpellCatalog:IsRangedAbility(self.spellName) then
+            return false
+        end
         if signal:IsSpellOnlyMiss() and self.school == 1 then
             return false
         end
-        if signal:IsWeaponAvoid() and self.school and self.school > 1
-            and not SpellCatalog:IsPhysicalDeliveredAbility(self.spellName) then
+        local isPhysDelivered = SpellCatalog:IsPhysicalDeliveredAbility(self.spellName)
+        if signal:IsWeaponAvoid() and (not isPhysDelivered) then
+            return false
+        end
+        -- Pure spell/mark missOnly casts (e.g. Hunter's Mark, Taunt, Fear) cannot emit a physical
+        -- white MISS; only IMMUNE / RESIST / REFLECT / EVADE or an explicit magical school match.
+        if self.missOnly and (not isPhysDelivered) and signal.action == "MISS" and (signal.schoolMask == nil or signal.schoolMask == 1) then
             return false
         end
     end
@@ -919,6 +928,27 @@ function DoTEvent:AdvanceTickPhase(now, signalUnit)
     self.tickCount = (self.tickCount or 0) + 1
 end
 
+local function HasConfirmedPlayerHarmfulAura(unit, spellName)
+    if not unit or not spellName or not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then
+        return false
+    end
+    local cleanWant = CleanSpellName(spellName) or spellName
+    for i = 1, 20 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL|PLAYER")
+        if not ok or ns.IsSecret(aura) or not aura then break end
+        if not ns.IsSecret(aura.name) then
+            local aName = ns.SafeString(aura.name)
+            if aName then
+                local cleanA = CleanSpellName(aName) or aName
+                if cleanA == cleanWant or aName == spellName then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 function DoTEvent:ScoreInitialMiss(signal, activeTargetKey, now)
     if self.isChannel or self.phaseLocked or not self:IsAlive(now) then
         return nil
@@ -945,11 +975,19 @@ function DoTEvent:ScoreInitialMiss(signal, activeTargetKey, now)
     if self.targetKey ~= "_aoe" and self.targetKey ~= activeTargetKey then
         return nil
     end
+    -- Ranged DoTs (Serpent Sting, Wyvern Sting, Black Arrow) can NEVER be parried
+    if signal.action == "PARRY" and SpellCatalog:IsRangedAbility(self.spellName) then
+        return nil
+    end
     if signal:IsSpellOnlyMiss() and (self.school or 1) == 1 then
         return nil
     end
-    if signal:IsWeaponAvoid() and (self.school or 1) > 1
-        and not SpellCatalog:IsPhysicalDeliveredAbility(self.spellName) then
+    local isPhysDelivered = SpellCatalog:IsPhysicalDeliveredAbility(self.spellName)
+    if signal:IsWeaponAvoid() and (self.school or 1) > 1 and (not isPhysDelivered) then
+        return nil
+    end
+    -- If the DoT debuff is already readable on the enemy, the application definitely succeeded!
+    if signal.unitTarget and HasConfirmedPlayerHarmfulAura(signal.unitTarget, self.spellName) then
         return nil
     end
     local mask = signal.schoolMask
@@ -958,13 +996,13 @@ function DoTEvent:ScoreInitialMiss(signal, activeTargetKey, now)
         -- often emit IMMUNE / MISS / DODGE / PARRY / BLOCK with schoolMask=1 (Physical delivery).
         local act = signal.action
         local isPhysDeliveryAction = (act == "IMMUNE" or act == "MISS" or act == "DODGE" or act == "PARRY" or act == "BLOCK")
-        local allowPhysDelivery = (mask == 1) and isPhysDeliveryAction
-            and SpellCatalog:IsPhysicalDeliveredAbility(self.spellName)
+        local allowPhysDelivery = (mask == 1) and isPhysDeliveryAction and isPhysDelivered
         if not allowPhysDelivery then
             return nil
         end
     end
-    local maxWindow = ((self.school or 1) == 1) and 0.45 or math.min(1.80, (self.period or 3.0) * 0.70)
+    local maxWindow = ((self.school or 1) == 1) and 0.45
+        or (isPhysDelivered and 0.95 or math.min(1.80, (self.period or 3.0) * 0.70))
     local age = now - (self.appliedAt or self.timestamp or 0)
     if age >= -0.05 and age <= maxWindow then
         return age
