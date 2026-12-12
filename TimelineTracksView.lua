@@ -579,23 +579,7 @@ function TimelineTracksView:Render(snapshot, viewState, th, geom)
                         b.dot:SetPoint("TOPLEFT", b.halo, "TOPLEFT", borderPx, -borderPx)
                         b.dot:SetPoint("BOTTOMRIGHT", b.halo, "BOTTOMRIGHT", -borderPx, borderPx)
                         b.dot:SetColorTexture(th.plotBg[1], th.plotBg[2], th.plotBg[3], 1)
-                    elseif btn.dotKind == "heal" then
-        local isCrit = (hit.isCrit == true)
-        local critHex = ns.ColorToHex(GetCritColor())
-        local healHex = ns.ColorToHex(GetHealColor())
-        GameTooltip:AddLine(name .. (isCrit and (" " .. critHex .. "(Crit)|r") or (" " .. healHex .. "(Heal)|r")), 1, 1, 1)
-        if hit.isEstimated == true then
-            GameTooltip:AddLine(string.format("Time: ~%.1fs (est. cadence)", hit.t or 0), 0.85, 0.90, 0.95)
-            GameTooltip:AddLine("Avg. Heal / Tick: ~" .. (FormatNumber(hit.damage or 0) or "0"), 0.85, 0.90, 0.95)
-        else
-            GameTooltip:AddLine(string.format("Time: %.2fs", hit.t or 0), 0.85, 0.90, 0.95)
-            local fallback = "~" .. (FormatNumber(hit.damage or 0) or "0")
-            UI.AddSecretSafeDoubleLine(GameTooltip, "Heal Amount:", hit.rawAmount, fallback, 0.85, 0.90, 0.95, 0.45, 0.96, 0.55)
-        end
-        if hit.targetName then
-            GameTooltip:AddLine("Target: " .. hit.targetName, 0.72, 0.78, 0.84)
-        end
-    elseif hit.isEstimated == true then
+                    elseif hit.isEstimated == true then
                         local hitSize = 6
                         b:SetSize(hitSize + 6, hitSize + 6)
                         layoutSymmetricDot(b, hitSize, 0)
