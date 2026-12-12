@@ -16,6 +16,8 @@ local CastEvent    = ns.CastEvent
 local DoTEvent     = ns.DoTEvent
 local DamageEvent  = ns.DamageEvent
 local DoTTickEvent = ns.DoTTickEvent
+local HealEvent    = ns.HealEvent
+local HoTEvent     = ns.HoTEvent
 local MissEvent    = ns.MissEvent
 local AuraEvent    = ns.AuraEvent
 local ProcEvent    = ns.ProcEvent
@@ -37,6 +39,9 @@ function CombatLedger:Init()
     self.activeDots            = {} -- [actorKey][spellName][targetKey] = DoTEvent
     self.activeChannels        = {} -- [actorKey] = DoTEvent (local) | CastEvent (group)
     self.pendingCasts          = {} -- [actorKey] = { CastEvent, ... }
+    self.pendingHealCasts      = {} -- { CastEvent (isHeal=true), ... }
+    self.activeHots            = {} -- [spellName][targetKey] = HoTEvent
+    self.activeHealChannel     = nil -- HoTEvent (isChannel=true)
     self.groupEventCounts      = {} -- [actorKey] = count
     self.totalGroupEvents      = 0
     self.lastProcAt            = {} -- [actorKey][lowerName] = timestamp
@@ -64,6 +69,9 @@ function CombatLedger:ClearAll()
     wipe(self.activeDots)
     wipe(self.activeChannels)
     wipe(self.pendingCasts)
+    wipe(self.pendingHealCasts)
+    wipe(self.activeHots)
+    self.activeHealChannel = nil
     wipe(self.groupEventCounts)
     self.totalGroupEvents = 0
     wipe(self.lastProcAt)
@@ -221,6 +229,23 @@ function CombatLedger:StartSession(now, enemyName, targetType)
         end
     end
 
+    local carryHeals = {}
+    for i = 1, #self.pendingHealCasts do
+        local hc = self.pendingHealCasts[i]
+        if hc:IsPendingImpact(t) then
+            carryHeals[#carryHeals + 1] = hc
+        end
+    end
+    local carryHots = {}
+    for _, byTarget in pairs(self.activeHots) do
+        for _, hotEv in pairs(byTarget) do
+            if hotEv:IsAlive(t) then
+                carryHots[#carryHots + 1] = hotEv
+            end
+        end
+    end
+    local carryHealChan = (self.activeHealChannel and self.activeHealChannel:IsAlive(t)) and self.activeHealChannel or nil
+
     self:ClearAll()
     self.inFight = true
     self.startTime = t
@@ -246,6 +271,15 @@ function CombatLedger:StartSession(now, enemyName, targetType)
         if castEv.linkedDotEvent and castEv.linkedDotEvent.id then
             castEv.linkedDotEvent.causeEventID = castEv.id
         end
+    end
+    for i = 1, #carryHeals do
+        self:Record(carryHeals[i])
+    end
+    for i = 1, #carryHots do
+        self:Record(carryHots[i])
+    end
+    if carryHealChan then
+        self:Record(carryHealChan)
     end
 end
 
@@ -532,6 +566,11 @@ function CombatLedger:HasActiveDotForTarget(actorKey, spellName, targetKey, now)
 end
 
 function CombatLedger:StopActiveChannel(actorKey, now)
+    if actorKey == "player" and self.activeHealChannel then
+        if self.activeHealChannel.StopChannel then
+            self.activeHealChannel:StopChannel(now)
+        end
+    end
     local ch = self.activeChannels[actorKey]
     if not ch then return nil end
     if ch.StopChannel then
@@ -541,6 +580,160 @@ function CombatLedger:StopActiveChannel(actorKey, now)
         self.activeChannels[actorKey] = nil
     end
     return ch
+end
+
+function CombatLedger:PrunePendingHealCasts(now)
+    local q = self.pendingHealCasts
+    if not q or #q == 0 then return end
+    local t = now or GetTime()
+    local write = 1
+    for i = 1, #q do
+        local ev = q[i]
+        if ev and ev:IsPendingImpact(t) then
+            q[write] = ev
+            write = write + 1
+        end
+    end
+    for i = write, #q do
+        q[i] = nil
+    end
+end
+
+function CombatLedger:MatchPendingHealCast(signal)
+    self:PrunePendingHealCasts(signal.timestamp)
+    local q = self.pendingHealCasts
+    for i = 1, #q do
+        local ev = q[i]
+        if ev:MatchesHealSignal(signal) then
+            local healEv = ev:SpawnHealEvent(signal)
+            if ev.impactConsumed then
+                table.remove(q, i)
+            end
+            self:Record(healEv)
+            return healEv
+        end
+    end
+    return nil
+end
+
+function CombatLedger:RecordOrRefreshHoT(spec)
+    local clean = CleanSpellName(spec.spellName)
+    if not clean then return nil end
+    local now = spec.timestamp or GetTime()
+    local meta = spec.meta or {}
+    local isChannel = (spec.isChannel == true) or (meta.isChannel == true)
+
+    if isChannel then
+        local chanEv = HoTEvent:New({
+            timestamp    = now,
+            actorKey     = "player",
+            actorUnit    = "player",
+            ownerUnit    = "player",
+            targetUnit   = spec.targetUnit,
+            targetName   = spec.targetName,
+            spellID      = spec.spellID,
+            spellName    = clean,
+            icon         = spec.icon,
+            school       = spec.school or meta.school or 2,
+            meta         = meta,
+            isChannel    = true,
+            expiresAt    = spec.expiresAt,
+            causeEventID = spec.causeEventID,
+        })
+        self:Record(chanEv)
+        return chanEv
+    end
+
+    local isAoE = (meta.isAoE == true)
+    local isPet = (meta.isPetTarget == true)
+    local targetKey = isAoE and "_aoe"
+        or (isPet and "pet")
+        or ns.SafeString(spec.targetKey)
+        or ns.SafeString(spec.targetUnit)
+        or (ns.SafeString(spec.targetName) or "player")
+
+    local byTarget = self.activeHots[clean]
+    if byTarget then
+        local existing = byTarget[targetKey]
+        if existing and existing:IsAlive(now) then
+            existing:RefreshApplication(now, meta, spec.icon, spec.phaseLocked, spec.expiresAt)
+            if spec.targetUnit then existing.targetUnit = spec.targetUnit end
+            if spec.targetName then existing.targetName = spec.targetName end
+            if spec.causeEventID then existing.causeEventID = spec.causeEventID end
+            return existing
+        end
+    end
+
+    local hotEv = HoTEvent:New({
+        timestamp    = now,
+        actorKey     = "player",
+        actorUnit    = "player",
+        ownerUnit    = "player",
+        targetUnit   = spec.targetUnit,
+        targetName   = spec.targetName,
+        targetKey    = targetKey,
+        spellID      = spec.spellID,
+        spellName    = clean,
+        icon         = spec.icon,
+        school       = spec.school or meta.school or 2,
+        meta         = meta,
+        expiresAt    = spec.expiresAt,
+        phaseLocked  = spec.phaseLocked,
+        causeEventID = spec.causeEventID,
+    })
+    self:Record(hotEv)
+    return hotEv
+end
+
+function CombatLedger:HasActiveHoTForTarget(spellName, targetKey, now)
+    local byTarget = self.activeHots[spellName]
+    local ev = byTarget and byTarget[targetKey]
+    return ev ~= nil and ev:IsAlive(now or GetTime())
+end
+
+function CombatLedger:MatchDueHoT(signal)
+    local now = signal.timestamp
+    local bestHot = nil
+    local bestScore = 9999
+
+    local chan = self.activeHealChannel
+    if chan then
+        if not chan:IsAlive(now) then
+            self.activeHealChannel = nil
+        else
+            local cScore = chan:ScoreDueHeal(signal, now)
+            if cScore and cScore < bestScore then
+                bestScore = cScore
+                bestHot = chan
+            end
+        end
+    end
+
+    for spellName, byTarget in pairs(self.activeHots) do
+        local anyAlive = false
+        for tk, hotEv in pairs(byTarget) do
+            if not hotEv:IsAlive(now) then
+                byTarget[tk] = nil
+            else
+                anyAlive = true
+                local score = hotEv:ScoreDueHeal(signal, now)
+                if score and score < bestScore then
+                    bestScore = score
+                    bestHot = hotEv
+                end
+            end
+        end
+        if not anyAlive then
+            self.activeHots[spellName] = nil
+        end
+    end
+
+    if bestHot then
+        local tickEv = bestHot:SpawnTickEvent(signal, now)
+        self:Record(tickEv)
+        return tickEv
+    end
+    return nil
 end
 
 function CombatLedger:CloseActorBuffsMatching(actorKey, pattern, now)

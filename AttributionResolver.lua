@@ -16,6 +16,7 @@ local CleanSpellName = ns.CleanSpellName
 local SpellCatalog   = ns.SpellCatalog
 local DamageEvent    = ns.DamageEvent
 local DoTTickEvent   = ns.DoTTickEvent
+local HealEvent      = ns.HealEvent
 
 --------------------------------------------------------------------------------
 -- Base Class: CausalSource
@@ -381,6 +382,120 @@ function PetSwingSource:TryClaimSignal(signal, ctx)
 end
 
 --------------------------------------------------------------------------------
+-- Heal CausalSource Chain (Direct/AoE Heals, HoTs/Channels, Self-Leech/Solo)
+--------------------------------------------------------------------------------
+local PendingHealCastSource = CausalSource:Subclass("PendingHealCastSource")
+
+function PendingHealCastSource:TryClaimSignal(signal, ctx)
+    local healEv = ctx.ledger:MatchPendingHealCast(signal)
+    if healEv then
+        return "CLAIMED", healEv, healEv.via
+    end
+    return "PASS", nil, nil
+end
+
+local DueHoTSource = CausalSource:Subclass("DueHoTSource")
+
+function DueHoTSource:Init(spec)
+    CausalSource.Init(self, spec)
+    self.resolver = spec and spec.resolver or nil
+end
+
+function DueHoTSource:TryClaimSignal(signal, ctx)
+    local hotTickEv = ctx.ledger:MatchDueHoT(signal)
+    if hotTickEv then
+        return "CLAIMED", hotTickEv, hotTickEv.via
+    end
+    if self.resolver then
+        local seededEv = self.resolver:TrySeedFriendlyHoTFromAura(signal, ctx)
+        if seededEv then
+            return "CLAIMED", seededEv, seededEv.via
+        end
+    end
+    return "PASS", nil, nil
+end
+
+local SelfLeechHealSource = CausalSource:Subclass("SelfLeechHealSource")
+
+function SelfLeechHealSource:TryClaimSignal(signal, ctx)
+    local unit = signal.unitTarget
+    local now = signal.timestamp
+    local ledger = ctx.ledger
+
+    if unit == "player" then
+        -- Active self-leech channels/DoTs (Drain Life, Siphon Life, Devouring Plague)
+        local chan = ledger.activeChannels["player"]
+        if chan and chan:IsAlive(now) and chan.spellName then
+            local _, hMeta = SpellCatalog:ClassifyHeal(chan.spellName)
+            if hMeta and hMeta.isSelfLeech then
+                local ev = HealEvent:New({
+                    timestamp     = now,
+                    actorKey      = "player",
+                    actorUnit     = "player",
+                    ownerUnit     = "player",
+                    isLocalPlayer = true,
+                    targetUnit    = "player",
+                    targetName    = signal.targetName,
+                    spellID       = chan.spellID,
+                    spellName     = chan.spellName,
+                    icon          = chan.icon,
+                    school        = signal.schoolMask or chan.school or 32,
+                    amount        = signal.amount,
+                    isCrit        = signal.isCrit,
+                    isPeriodic    = true,
+                    via           = "self_leech",
+                })
+                ledger:Record(ev)
+                return "CLAIMED", ev, "self_leech"
+            end
+        end
+
+        -- Crusader / Holy Strength / Touch of the Grave / solo self-heals
+        if not ctx.isGrouped then
+            local ev = HealEvent:New({
+                timestamp     = now,
+                actorKey      = "player",
+                actorUnit     = "player",
+                ownerUnit     = "player",
+                isLocalPlayer = true,
+                targetUnit    = "player",
+                targetName    = signal.targetName,
+                spellName     = "Self Heal",
+                icon          = 135915,
+                school        = signal.schoolMask or 2,
+                amount        = signal.amount,
+                isCrit        = signal.isCrit,
+                isPeriodic    = false,
+                via           = "solo_self_heal",
+            })
+            ledger:Record(ev)
+            return "CLAIMED", ev, "solo_self_heal"
+        end
+    elseif unit == "pet" and (not ctx.isGrouped) then
+        local ev = HealEvent:New({
+            timestamp     = now,
+            actorKey      = "player",
+            actorUnit     = "player",
+            ownerUnit     = "player",
+            isLocalPlayer = true,
+            targetUnit    = "pet",
+            targetName    = signal.targetName,
+            spellName     = "Pet Heal",
+            icon          = ns.GetPetIconSafe(),
+            school        = signal.schoolMask or 8,
+            amount        = signal.amount,
+            isCrit        = signal.isCrit,
+            isPeriodic    = false,
+            via           = "solo_pet_heal",
+        })
+        ledger:Record(ev)
+        return "CLAIMED", ev, "solo_pet_heal"
+    end
+
+    return "PASS", nil, nil
+end
+
+--------------------------------------------------------------------------------
 -- AttributionResolver: Ordered CausalSource Chain Coordinator
 --------------------------------------------------------------------------------
 local AttributionResolver = ns.Class("AttributionResolver")
@@ -388,6 +503,7 @@ ns.AttributionResolver = AttributionResolver
 
 function AttributionResolver:Init()
     self.lastDotAuraScanBySchool = {}
+    self.lastHotAuraScanByUnit   = {}
     self.sources = {
         NextMeleeSource:New({ key = "next_melee", priority = 10 }),
         NativeMeterDeltaSource:New({ key = "native_meter_delta", priority = 20 }),
@@ -402,6 +518,11 @@ function AttributionResolver:Init()
         DuePeriodicSource:New({ key = "bleed_active_melee", priority = 85, isPhysical = true, requireStalled = false, allowAuraSeed = true, resolver = self }),
         PetSwingSource:New({ key = "pet_swing", priority = 90 }),
         MeleeSwingSource:New({ key = "solo_hasted_swing", priority = 95, hastedFallback = true }),
+    }
+    self.healSources = {
+        PendingHealCastSource:New({ key = "heal_cast", priority = 10 }),
+        DueHoTSource:New({ key = "hot_due", priority = 20, resolver = self }),
+        SelfLeechHealSource:New({ key = "self_leech_heal", priority = 30 }),
     }
 end
 
@@ -483,6 +604,82 @@ function AttributionResolver:TrySeedTargetDotFromAura(signal, ctx, schoolOverrid
         end
     end
     return nil
+end
+
+function AttributionResolver:TrySeedFriendlyHoTFromAura(signal, ctx)
+    if not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then return nil end
+    local unit = signal.unitTarget
+    if not unit then return nil end
+    local now = signal.timestamp
+    local lastScan = self.lastHotAuraScanByUnit[unit] or 0
+    if (now - lastScan) < 0.35 then
+        return nil
+    end
+    self.lastHotAuraScanByUnit[unit] = now
+
+    local mask = signal.schoolMask
+    local targetName = signal.targetName or ns.SafeUnitName(unit)
+    local ledger = ctx.ledger
+
+    for i = 1, 32 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL|PLAYER")
+        if not ok or ns.IsSecret(aura) or not aura then break end
+        local name = ns.SafeString(aura.name)
+        local icon = ns.SafeNumber(aura.icon)
+        local sid = ns.SafeNumber(aura.spellId)
+        local instID = ns.SafeNumber(aura.auraInstanceID)
+        local rawExp = ns.SafeNumber(aura.expirationTime)
+        if name then
+            local isHeal, hMeta = SpellCatalog:ClassifyHeal(name, sid)
+            local clean = CleanSpellName(name) or name
+            if isHeal and hMeta and hMeta.isHoT then
+                local schoolOk = (not mask) or (mask == 0) or (not hMeta.school) or (hMeta.school == mask)
+                if schoolOk then
+                    local targetKey = hMeta.isAoE and "_aoe" or (hMeta.isPetTarget and "pet" or unit)
+                    if not ledger:HasActiveHoTForTarget(clean, targetKey, now) then
+                        local hotEv = ledger:RecordOrRefreshHoT({
+                            timestamp   = now,
+                            targetUnit  = unit,
+                            targetName  = targetName,
+                            targetKey   = targetKey,
+                            spellID     = sid,
+                            spellName   = clean,
+                            icon        = icon,
+                            school      = hMeta.school or mask or 2,
+                            meta        = hMeta,
+                            expiresAt   = (rawExp and rawExp > now) and rawExp or nil,
+                            phaseLocked = true,
+                        })
+                        if hotEv then
+                            if instID and (not hotEv.isAoE) then
+                                hotEv:LinkAuraInstance(instID)
+                                ledger:IndexAura(unit, instID, hotEv)
+                            end
+                            local tickEv = hotEv:SpawnTickEvent(signal, now, "hot_aura")
+                            ledger:Record(tickEv)
+                            return tickEv
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function AttributionResolver:ResolveHeal(signal, ctx)
+    for i = 1, #self.healSources do
+        local src = self.healSources[i]
+        if src:CanEvaluate(signal, ctx) then
+            local status, ev, reason = src:TryClaimSignal(signal, ctx)
+            if status == "CLAIMED" and ev then
+                return ev, reason or ev.via
+            elseif status == "SUPPRESSED" then
+                return nil, reason
+            end
+        end
+    end
+    return nil, "other_healer"
 end
 
 function AttributionResolver:Resolve(signal, ctx)
