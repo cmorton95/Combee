@@ -501,6 +501,7 @@ function OptionsWindow:BuildFeedsTab(feedPage)
         local ly = self:AddSectionHeading(dmgLeft, -14, "Damage Feed")
         ly = self:AddCheckList(dmgLeft, ly, 23, {
             { key = "showDamageFeed", label = "Show live damage feed",       cb = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
+            { key = "showHealing",    label = "Show healing",                cb = function() if ns.CombatController then ns.CombatController:SyncPartyHealRegistration() end end },
             { key = "showMisses",     label = "Show misses / dodges / parries" },
             { key = "showProcIcons",  label = "Show proc alert icons",       cb = function() if ns.Feed then ns.Feed:ReflowActive() end end },
             { key = "playProcSound",  label = "Play subtle sound on proc" },
@@ -843,6 +844,7 @@ function OptionsWindow:BuildAppearanceTab(page)
         { key = "crit",     label = "Critical Hit" },
         { key = "proc",     label = "Proc / Effect" },
         { key = "dot",      label = "DoT Default" },
+        { key = "heal",     label = "Healing" },
         { key = "miss",     label = "Miss / Dodge / Parry" },
         { key = "cooldown", label = "Cooldown Ready" },
     }

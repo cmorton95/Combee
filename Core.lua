@@ -74,6 +74,7 @@ ns.DEFAULTS = {
     hideBlizzardDamage = true,
     savedBlizzardFCTCVars = {},
     showMisses = true,
+    showHealing = true,         -- show outgoing self, pet, and party heals in the Damage Feed
     showProcIcons = true,
     damageSourceStyle = "ICON", -- "OFF", "ICON", or "TEXT"
     showDamageFeed = true,
@@ -186,6 +187,7 @@ ns.DEFAULTS = {
         crit     = { 1.00, 0.72, 0.18 },
         proc     = { 0.25, 0.92, 0.85 },
         dot      = { 0.72, 0.95, 0.45 },
+        heal     = { 0.30, 0.94, 0.45 },
         miss     = { 0.65, 0.68, 0.72 },
         cooldown = { 0.45, 0.85, 1.00 },
     },

@@ -74,6 +74,8 @@ local function ResolveRowRoleColor(role, schoolMask)
         return colors.proc or ns.DEFAULTS.colors.proc
     elseif role == "miss" then
         return colors.miss or ns.DEFAULTS.colors.miss
+    elseif role == "heal" then
+        return colors.heal or ns.DEFAULTS.colors.heal
     elseif role == "school" then
         return ns.ResolveSchoolColor(schoolMask, colors.damage or ns.DEFAULTS.colors.damage)
     end
@@ -350,6 +352,53 @@ function DamageFeedClass:PushDamage(amount, isCrit, schoolMask, sourceName, sour
     )
 end
 
+function DamageFeedClass:PushHeal(amount, isCrit, sourceName, sourceIcon, targetLabel)
+    if not ns.db or ns.db.showHealing == false or (not ns.IsSecret(amount) and amount == nil) then return end
+    local db = ns.db
+    local sourceStyle = db.damageSourceStyle or "ICON"
+    local crit = ns.SafeBool(isCrit)
+
+    local mainVal
+    local critMark = false
+
+    if ns.IsSecret(amount) then
+        mainVal = amount
+        critMark = crit
+    else
+        local num = ns.SafeNumber(amount)
+        if not num or num <= 0 then return end
+        local formatted = FormatNumber(num)
+        mainVal = crit and ("+" .. formatted .. "!") or ("+" .. formatted)
+    end
+
+    local icon = (sourceStyle == "ICON") and sourceIcon or nil
+    local safeTarget = ns.SafeString(targetLabel)
+    local safeSource = ns.SafeString(sourceName)
+    local subText = nil
+    if safeTarget and safeTarget ~= "" then
+        if sourceStyle == "TEXT" and safeSource and safeSource ~= "" then
+            subText = "(" .. safeTarget .. ") " .. safeSource
+        else
+            subText = "(" .. safeTarget .. ")"
+        end
+    elseif sourceStyle == "TEXT" and safeSource and safeSource ~= "" then
+        subText = safeSource
+    end
+
+    self:PushEntry(
+        mainVal,
+        critMark,
+        subText,
+        "heal",
+        nil,
+        "heal",
+        icon,
+        sourceStyle == "ICON",
+        crit and (db.critScale or 1.25) or 1,
+        crit and 1.18 or 1
+    )
+end
+
 function DamageFeedClass:PushProc(label, icon, subText)
     local safeLabel = ns.SafeString(label)
     if not ns.db or not safeLabel or safeLabel == "" then return end
@@ -436,6 +485,7 @@ function DamageFeedClass:RunTestBurst()
         { 1.15, function() feed:PushDamage(42, false, 4, "Fiery Weapon", ic.fiery) end },
         { 1.25, function() if ns.DotFeed then ns.DotFeed:RecordTick("Serpent Sting", "Serpent Sting", ic.serpent, 131, 8, true) end end },
         { 1.45, function() feed:PushMiss("Dodge", "Off Hand", ic.offhand) end },
+        { 1.55, function() feed:PushHeal(186, false, "Mend Pet", ic.pet, "Bjork") end },
         { 1.65, function() feed:PushProc("Mongoose Bite!", ic.mongoose) end },
         { 1.75, function() if ns.DotFeed then ns.DotFeed:RecordTick("Immolation Trap", "Immolation Trap", ic.immo, 54, 4, true) end end },
         { 2.00, function() feed:PushDamage(312, true, 1, "Mongoose Bite", ic.mongoose) end },
@@ -470,6 +520,9 @@ end
 local FEED_EVENT_HANDLERS = {
     DAMAGE = function(self, desc)
         self:PushDamage(desc.amount, desc.isCrit, desc.school, desc.spellName, desc.icon)
+    end,
+    HEAL = function(self, desc)
+        self:PushHeal(desc.amount, desc.isCrit, desc.spellName, desc.icon, desc.targetLabel)
     end,
     MISS = function(self, desc)
         self:PushMiss(desc.missType, desc.spellName, desc.icon)
@@ -525,7 +578,7 @@ ns.RegisterFeature({
                     key           = "damageFeed",
                     featureKey    = "feeds",
                     order         = 20,
-                    eventKinds    = { "DAMAGE", "DOT_TICK", "MISS", "PROC" },
+                    eventKinds    = { "DAMAGE", "DOT_TICK", "HEAL", "MISS", "PROC" },
                     wantsFeedDesc = true,
                     module        = ns.Feed,
                 })
