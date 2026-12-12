@@ -1088,6 +1088,44 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
             })
             self:RecordAndDispatch(recordedCast)
         end
+    else
+        -- Non-damaging harmful CC / traps (e.g. Freezing Trap, Frost Trap, Concussive Shot,
+        -- Taunt, Fear, Polymorph) can still emit IMMUNE / RESIST / MISS on enemies.
+        local trapMeta = SpellCatalog:GetDotMeta(name)
+        if trapMeta and trapMeta.missOnly and trapMeta.isTrap then
+            local clean = CleanSpellName(name)
+            local enemyUnit = ns.GetActiveEnemyUnit() or "target"
+            self.ledger:RecordOrRefreshDoT({
+                timestamp  = now,
+                actorKey   = "player",
+                actorUnit  = "player",
+                targetUnit = enemyUnit,
+                targetName = ns.SafeUnitName(enemyUnit),
+                spellID    = sid,
+                spellName  = clean,
+                icon       = icon,
+                school     = trapMeta.school,
+                meta       = trapMeta,
+            })
+        else
+            local ccSchool = SpellCatalog:GetHarmfulNonDamagingSchool(name)
+            if ccSchool then
+                self:RecordAndDispatch(CastEvent:New({
+                    timestamp        = now,
+                    actorKey         = "player",
+                    actorUnit        = "player",
+                    spellID          = sid,
+                    spellName        = CleanSpellName(name),
+                    icon             = icon,
+                    school           = ccSchool,
+                    isManual         = manual,
+                    castDuration     = castDur,
+                    isNonDamaging    = true,
+                    missOnly         = true,
+                    expectsDirectHit = true,
+                }))
+            end
+        end
     end
 
     ns.Debug("SPELL_SUCCEEDED id=%d name=%s manual=%s dot=%s", sid, name, tostring(manual), tostring(isDot))

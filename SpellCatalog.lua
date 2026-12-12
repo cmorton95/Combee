@@ -211,6 +211,26 @@ SpellCatalogClass.MISS_LABELS = {
     REFLECT = "Reflect",
 }
 
+-- Miss actions that can only originate from magical/spell effects (never white melee/pet swings)
+SpellCatalogClass.SPELL_ONLY_MISS_ACTIONS = {
+    RESIST  = true,
+    REFLECT = true,
+}
+
+-- Avoidance actions that can only originate from weapon/physical-delivered attacks (never ground traps or pure spells)
+SpellCatalogClass.WEAPON_AVOID_ACTIONS = {
+    DODGE = true,
+    PARRY = true,
+    BLOCK = true,
+}
+
+-- Miss actions an armed ground trap can emit when triggered with an ambiguous (0/nil or 1) schoolMask
+SpellCatalogClass.TRAP_MISS_ACTIONS = {
+    IMMUNE = true,
+    RESIST = true,
+    ABSORB = true,
+}
+
 local RANGED_AUTO = {
     ["Auto Shot"] = true,
     ["Shoot"]     = true,
@@ -259,6 +279,11 @@ local MELEE_ABILITIES = {
     ["Rend"]                     = 1,
     ["Deep Wounds"]              = 1,
     ["Shield Slam"]              = 1,
+    ["Shield Bash"]              = 1,
+    ["Mocking Blow"]             = 1,
+    ["Concussion Blow"]          = 1,
+    ["Devastate"]                = 1,
+    ["Shockwave"]                = 1,
     ["Slam"]                     = 1,
     ["Thunder Clap"]             = 1,
     ["Sinister Strike"]          = 1,
@@ -269,12 +294,15 @@ local MELEE_ABILITIES = {
     ["Rupture"]                  = 1,
     ["Riposte"]                  = 1,
     ["Hemorrhage"]               = 1,
+    ["Ghostly Strike"]           = 1,
+    ["Deadly Throw"]             = 1,
     ["Mutilate"]                 = 1,
     ["Shiv"]                     = 1,
     ["Fan of Knives"]            = 1,
     ["Envenom"]                  = 8,
     ["Crusader Strike"]          = 1,
     ["Divine Storm"]             = 1,
+    ["Hammer of the Righteous"]  = 2,
     ["Shield of Righteousness"]  = 2,
     ["Stormstrike"]              = 1,
     ["Lava Lash"]                = 4,
@@ -285,6 +313,8 @@ local MELEE_ABILITIES = {
     ["Rip"]                      = 1,
     ["Ferocious Bite"]           = 1,
     ["Swipe"]                    = 1,
+    ["Swipe (Bear)"]             = 1,
+    ["Swipe (Cat)"]              = 1,
     ["Lacerate"]                 = 1,
     ["Pounce Bleed"]             = 1,
     ["Mangle (Cat)"]             = 1,
@@ -345,6 +375,9 @@ local DOT_SPELL_META = {
     ["Immolation Trap Effect"]  = { school = 4,  period = 3.0, duration = 17, armDuration = 75, isTrap = true },
     ["Explosive Trap"]          = { school = 4,  period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true },
     ["Explosive Trap Effect"]   = { school = 4,  period = 2.0, duration = 22, armDuration = 75, isTrap = true, isAoE = true },
+    ["Freezing Trap"]           = { school = 16, period = 3.0, duration = 20, armDuration = 75, isTrap = true, missOnly = true },
+    ["Frost Trap"]              = { school = 16, period = 3.0, duration = 30, armDuration = 75, isTrap = true, isAoE = true, missOnly = true },
+    ["Snake Trap"]              = { school = 8,  period = 3.0, duration = 15, armDuration = 75, isTrap = true, isAoE = true, missOnly = true },
     ["Black Arrow"]             = { school = 32, period = 3.0, duration = 17 },
     ["Piercing Shots"]          = { school = 1,  period = 1.0, duration = 9  },
     ["Volley"]                  = { school = 64, period = 1.0, duration = 6.5, isChannel = true, isAoE = true },
@@ -491,12 +524,14 @@ local SPELL_SCHOOLS = {
     -- Warlock
     ["Shadow Bolt"]                = 32,
     ["Shadowburn"]                 = 32,
+    ["Shadowfury"]                 = 32,
     ["Death Coil"]                 = 32,
     ["Haunt"]                      = 32,
     ["Searing Pain"]               = 4,
     ["Soul Fire"]                  = 4,
     ["Incinerate"]                 = 4,
     ["Conflagrate"]                = 4,
+    ["Chaos Bolt"]                 = 4,
     -- Shaman
     ["Lightning Bolt"]             = 8,
     ["Chain Lightning"]            = 8,
@@ -512,6 +547,7 @@ local SPELL_SCHOOLS = {
     -- Druid
     ["Wrath"]                      = 8,
     ["Thorns"]                     = 8,
+    ["Typhoon"]                    = 8,
     ["Starfire"]                   = 64,
     -- Enchants / Poisons / Oils
     ["Instant Poison"]             = 8,
@@ -685,6 +721,76 @@ local NON_DAMAGING_SPELLS = {
     ["Perception"] = true, ["Shadowmeld"] = true, ["War Stomp"] = true,
 }
 
+-- Harmful CC / utility spells that deal no direct damage (kept in NON_DAMAGING_SPELLS)
+-- but CAN emit IMMUNE / RESIST / MISS / DODGE / PARRY on enemies. Queued as missOnly casts.
+local HARMFUL_NON_DAMAGING_SPELLS = {
+    -- Hunter
+    ["Concussive Shot"]     = 1,
+    ["Hunter's Mark"]       = 1,
+    ["Scorpid Sting"]       = 8,
+    ["Viper Sting"]         = 8,
+    ["Scare Beast"]         = 1,
+    ["Tranquilizing Shot"]  = 1,
+    ["Intimidation"]        = 1,
+    -- Warrior
+    ["Sunder Armor"]        = 1,
+    ["Demoralizing Shout"]  = 1,
+    ["Challenging Shout"]   = 1,
+    ["Taunt"]               = 1,
+    ["Intimidating Shout"]  = 1,
+    ["Disarm"]              = 1,
+    ["Piercing Howl"]       = 1,
+    ["Pummel"]              = 1,
+    -- Rogue
+    ["Expose Armor"]        = 1,
+    ["Sap"]                 = 1,
+    ["Blind"]               = 1,
+    ["Cheap Shot"]          = 1,
+    ["Kidney Shot"]         = 1,
+    ["Gouge"]               = 1,
+    ["Kick"]                = 1,
+    -- Druid
+    ["Faerie Fire"]         = 8,
+    ["Faerie Fire (Feral)"] = 8,
+    ["Demoralizing Roar"]   = 1,
+    ["Growl"]               = 1,
+    ["Hibernate"]           = 8,
+    ["Soothe Animal"]       = 8,
+    ["Bash"]                = 1,
+    ["Cyclone"]             = 8,
+    -- Paladin
+    ["Hammer of Justice"]   = 2,
+    ["Repentance"]          = 2,
+    ["Turn Evil"]           = 2,
+    ["Turn Undead"]         = 2,
+    -- Priest
+    ["Psychic Scream"]      = 32,
+    ["Mind Soothe"]         = 2,
+    ["Shackle Undead"]      = 2,
+    ["Silence"]             = 32,
+    -- Mage
+    ["Polymorph"]           = 64,
+    ["Counterspell"]        = 64,
+    ["Slow"]                = 64,
+    -- Warlock
+    ["Curse of the Elements"] = 32,
+    ["Curse of Elements"]     = 32,
+    ["Curse of Recklessness"] = 32,
+    ["Curse of Weakness"]     = 32,
+    ["Curse of Tongues"]      = 32,
+    ["Curse of Shadow"]       = 32,
+    ["Curse of Exhaustion"]   = 32,
+    ["Fear"]                  = 32,
+    ["Howl of Terror"]        = 32,
+    ["Banish"]                = 32,
+    -- Shaman / Racials
+    ["Purge"]               = 8,
+    ["Wind Shear"]          = 8,
+    ["Hex"]                 = 8,
+    ["War Stomp"]           = 1,
+}
+SpellCatalogClass.HARMFUL_NON_DAMAGING_SPELLS = HARMFUL_NON_DAMAGING_SPELLS
+
 local DESC_SCHOOL_KEYWORDS = {
     { "holy damage",     2 },
     { "fire damage",     4 },
@@ -703,6 +809,22 @@ end
 function SpellCatalogClass:IsAutoAttackName(spellName)
     if not spellName then return false end
     return MELEE_AUTO[spellName] == true or RANGED_AUTO[spellName] == true or spellName == "Pet" or spellName == "Pet: Attack"
+end
+
+function SpellCatalogClass:IsPhysicalDeliveredAbility(spellName)
+    if not spellName then return false end
+    local clean = CleanSpellName(spellName) or spellName
+    return MELEE_ABILITIES[clean] ~= nil
+        or RANGED_ABILITIES[clean] ~= nil
+        or MELEE_AUTO[clean] == true
+        or RANGED_AUTO[clean] == true
+        or (HARMFUL_NON_DAMAGING_SPELLS[clean] == 1)
+end
+
+function SpellCatalogClass:GetHarmfulNonDamagingSchool(spellName)
+    if not spellName then return nil end
+    local clean = CleanSpellName(spellName) or spellName
+    return HARMFUL_NON_DAMAGING_SPELLS[spellName] or HARMFUL_NON_DAMAGING_SPELLS[clean]
 end
 
 function SpellCatalogClass:IsAoEDirectSpell(spellName)

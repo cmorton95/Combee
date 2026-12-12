@@ -760,24 +760,28 @@ function CombatLedger:MatchFreshMissedDot(actorKey, signal)
 
     for spellName, byTarget in pairs(byActor) do
         for tk, dotEv in pairs(byTarget) do
-            local age = dotEv:ScoreInitialMiss(signal, signal.targetKey, now)
-            if age and age < bestAge then
-                bestDot = dotEv
-                bestSpell = spellName
-                bestTargetKey = tk
-                bestAge = age
+            if (not signal.isOffTarget) or dotEv.isAoE or dotEv.isTrap then
+                local age = dotEv:ScoreInitialMiss(signal, signal.targetKey, now)
+                if age and age < bestAge then
+                    bestDot = dotEv
+                    bestSpell = spellName
+                    bestTargetKey = tk
+                    bestAge = age
+                end
             end
         end
     end
 
     if bestDot then
-        if bestSpell and bestTargetKey and byActor[bestSpell] then
-            byActor[bestSpell][bestTargetKey] = nil
-        end
-        if self.pendingTargetDot == bestDot then
-            self.pendingTargetDot = nil
-        end
         local missEv = bestDot:SpawnInitialMissEvent(signal, now)
+        if not bestDot:IsAlive(now) then
+            if bestSpell and bestTargetKey and byActor[bestSpell] then
+                byActor[bestSpell][bestTargetKey] = nil
+            end
+            if self.pendingTargetDot == bestDot then
+                self.pendingTargetDot = nil
+            end
+        end
         self:Record(missEv)
         return missEv
     end
@@ -786,7 +790,7 @@ end
 
 function CombatLedger:MatchDueDotOrChannel(actorKey, signal, schoolOverride)
     local mask = schoolOverride or signal.schoolMask
-    if not mask then return nil end
+    if (not mask) and (not signal.isMiss) then return nil end
     local now = signal.timestamp
     local bestDot = nil
     local bestScore = 9999
@@ -796,7 +800,7 @@ function CombatLedger:MatchDueDotOrChannel(actorKey, signal, schoolOverride)
         if not chan:IsAlive(now) then
             self.activeChannels[actorKey] = nil
         elseif (not signal.isOffTarget) or chan.isAoE then
-            local cScore = chan:ScoreDueTick(mask, signal.targetName, now, signal.unitTarget)
+            local cScore = chan:ScoreDueTick(mask, signal.targetName, now, signal.unitTarget, signal)
             if cScore and cScore < bestScore then
                 bestScore = cScore
                 bestDot = chan
@@ -819,7 +823,7 @@ function CombatLedger:MatchDueDotOrChannel(actorKey, signal, schoolOverride)
                         or (dotEv.targetUnit ~= nil and dotEv.targetUnit == signal.unitTarget)
                         or (signal.targetName ~= nil and dotEv.targetName == signal.targetName)
                     if allowOffTarget then
-                        local score = dotEv:ScoreDueTick(mask, signal.targetName, now, signal.unitTarget)
+                        local score = dotEv:ScoreDueTick(mask, signal.targetName, now, signal.unitTarget, signal)
                         if score and score < bestScore then
                             bestScore = score
                             bestDot = dotEv

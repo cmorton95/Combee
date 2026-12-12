@@ -236,7 +236,20 @@ end
 local SWING_TYPE_MAIN_HAND = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand) or 0
 local SWING_TYPE_OFF_HAND  = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.OffHand) or 1
 local SWING_TYPE_RANGED    = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.Ranged) or 2
-local NATIVE_SWING_TTL     = 0.85
+local NATIVE_SWING_TTL     = 0.30
+
+local function SupportsNativePlayerSwing()
+    if Enum and Enum.PlayerSwingType ~= nil then
+        return true
+    end
+    if C_EventUtils and C_EventUtils.IsEventValid then
+        local ok, valid = pcall(C_EventUtils.IsEventValid, "PLAYER_SWING")
+        if ok and valid then
+            return true
+        end
+    end
+    return false
+end
 
 local PlayerCombatState = ActorCombatState:Subclass("PlayerCombatState")
 ns.PlayerCombatState = PlayerCombatState
@@ -248,7 +261,7 @@ function PlayerCombatState:Init(actorKey, unit)
     self.mainSpeed             = 2.0
 
     self.isAutoAttacking       = false
-    self.hasNativeSwingEvents  = false
+    self.hasNativeSwingEvents  = SupportsNativePlayerSwing()
     self.lastNativeSwingAt     = 0
     self.lastNextMeleeConsumeAt = 0
     self.pendingNativeSwings   = {}
@@ -793,6 +806,9 @@ function PlayerCombatState:FindOnHitSource(schoolMask, now)
 end
 
 function PlayerCombatState:EvaluateMeleeSwing(signal, isGrouped)
+    if signal and signal:IsSpellOnlyMiss() then
+        return nil, nil
+    end
     local now = signal.timestamp
 
     -- Authoritative native path (WoW Forever PLAYER_SWING event)
@@ -890,7 +906,7 @@ function PlayerCombatState:EvaluateMeleeSwing(signal, isGrouped)
 end
 
 function PlayerCombatState:EvaluatePetSwing(signal)
-    if not self:IsPetAttackingTarget() then
+    if (signal and signal:IsSpellOnlyMiss()) or (not self:IsPetAttackingTarget()) then
         return nil, nil
     end
     local now = signal.timestamp
@@ -907,7 +923,7 @@ function PlayerCombatState:EvaluatePetSwing(signal)
 end
 
 function PlayerCombatState:EvaluateSoloHastedSwing(signal, isGrouped)
-    if isGrouped then return nil, nil end
+    if isGrouped or (signal and signal:IsSpellOnlyMiss()) then return nil, nil end
     local now = signal.timestamp
     local bestKind = nil
     local bestRatio = 0.62

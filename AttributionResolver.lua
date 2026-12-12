@@ -46,7 +46,7 @@ end
 local NextMeleeSource = CausalSource:Subclass("NextMeleeSource")
 
 function NextMeleeSource:CanEvaluate(signal, _)
-    return (not signal.isOffTarget) and (not signal:IsMagical())
+    return (not signal.isOffTarget) and signal:IsPhysical()
 end
 
 function NextMeleeSource:TryClaimSignal(signal, ctx)
@@ -216,7 +216,7 @@ end
 local MissedDotSource = CausalSource:Subclass("MissedDotSource")
 
 function MissedDotSource:CanEvaluate(signal, _)
-    return (not signal.isOffTarget) and (signal.isMiss == true)
+    return signal.isMiss == true
 end
 
 function MissedDotSource:TryClaimSignal(signal, ctx)
@@ -246,9 +246,9 @@ function DuePeriodicSource:CanEvaluate(signal, _)
         return false
     end
     if self.isPhysical then
-        return (not signal:IsMagical()) and (not signal.isMiss)
+        return signal:IsPhysical()
     end
-    return signal:IsMagical()
+    return signal:IsMagical() or (signal:IsAmbiguousMiss() and not signal:IsWeaponAvoid())
 end
 
 function DuePeriodicSource:TryClaimSignal(signal, ctx)
@@ -334,7 +334,7 @@ function MeleeSwingSource:Init(spec)
 end
 
 function MeleeSwingSource:CanEvaluate(signal, _)
-    return (not signal.isOffTarget) and (not signal:IsMagical())
+    return (not signal.isOffTarget) and signal:IsPhysical()
 end
 
 function MeleeSwingSource:TryClaimSignal(signal, ctx)
@@ -367,7 +367,7 @@ end
 local PetSwingSource = CausalSource:Subclass("PetSwingSource")
 
 function PetSwingSource:CanEvaluate(signal, _)
-    return (not signal.isOffTarget) and (not signal:IsMagical())
+    return (not signal.isOffTarget) and signal:IsPhysical()
 end
 
 function PetSwingSource:TryClaimSignal(signal, ctx)

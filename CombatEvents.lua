@@ -76,11 +76,29 @@ function CombatSignal:IsZeroTriggerCandidate()
     return self.isSecretAmount or (self.nonSecretAmount == nil or self.nonSecretAmount <= 0)
 end
 
+function CombatSignal:IsSpellOnlyMiss()
+    return self.isMiss and (SpellCatalog.SPELL_ONLY_MISS_ACTIONS[self.action] == true)
+end
+
+function CombatSignal:IsWeaponAvoid()
+    return self.isMiss and (SpellCatalog.WEAPON_AVOID_ACTIONS[self.action] == true)
+end
+
+function CombatSignal:IsAmbiguousMiss()
+    return self.isMiss and (self.schoolMask == nil)
+end
+
 function CombatSignal:IsPhysical()
+    if self:IsSpellOnlyMiss() then
+        return false
+    end
     return self.schoolMask == nil or self.schoolMask == 1
 end
 
 function CombatSignal:IsMagical()
+    if self:IsSpellOnlyMiss() then
+        return true
+    end
     return self.schoolMask ~= nil and self.schoolMask > 1
 end
 
@@ -453,12 +471,15 @@ function CastEvent:Init(spec)
     self.hitCount         = 0
     self.hitUnits         = nil
     self.isNonDamaging    = (spec.isNonDamaging == true)
+    self.missOnly         = (spec.missOnly == true)
     self.expectsDirectHit = (spec.expectsDirectHit == true)
     self.impactConsumed   = false
 
     local window = 3.2
     if self.isHeal then
         window = self.isAoE and 1.25 or 0.90
+    elseif self.missOnly then
+        window = 1.50
     elseif self.isNextMelee then
         window = 0.35
     elseif self.isPet then
@@ -548,6 +569,9 @@ function CastEvent:SpawnImpactEvent(signal, viaOverride)
         end
     else
         self.impactConsumed = true
+    end
+    if signal.isMiss and self.linkedDotEvent and (not self.isAoE) then
+        self.linkedDotEvent:Stop(signal.timestamp, true)
     end
     local baseClean = CleanSpellName(self.spellName) or self.spellName or "Attack"
     local dispName = self.isPet and ("Pet: " .. baseClean) or baseClean
@@ -668,6 +692,9 @@ function CastEvent:MatchesDirectSignal(signal, actorState, strictSchoolOnly)
     if not self:IsPendingImpact(now) then
         return false
     end
+    if self.missOnly and not signal.isMiss then
+        return false
+    end
     if signal.isOffTarget and not self.isAoE then
         return false
     end
@@ -683,7 +710,21 @@ function CastEvent:MatchesDirectSignal(signal, actorState, strictSchoolOnly)
         end
     end
 
+    if signal.isMiss then
+        if signal:IsSpellOnlyMiss() and self.school == 1 then
+            return false
+        end
+        if signal:IsWeaponAvoid() and self.school and self.school > 1
+            and not SpellCatalog:IsPhysicalDeliveredAbility(self.spellName) then
+            return false
+        end
+    end
+
     local mask = signal.schoolMask
+    if signal.isMiss and mask == 1 and self.school and self.school > 1
+        and SpellCatalog:IsPhysicalDeliveredAbility(self.spellName) then
+        return true
+    end
     if strictSchoolOnly then
         return mask ~= nil and self.school ~= nil and self.school == mask
     end
@@ -743,6 +784,7 @@ function DoTEvent:Init(spec)
     self.isChannel    = isChannel
     self.isTrap       = isTrap
     self.isAoE        = isAoE
+    self.missOnly     = (spec.missOnly == true) or (meta.missOnly == true)
     self.hasDirectHit = (meta.hasDirectHit == true)
     self.phaseLocked   = phaseLocked
     self.stoppedAt     = nil
@@ -881,18 +923,46 @@ function DoTEvent:AdvanceTickPhase(now, signalUnit)
 end
 
 function DoTEvent:ScoreInitialMiss(signal, activeTargetKey, now)
-    if self.isChannel or self.isTrap or self.phaseLocked or not self:IsAlive(now) then
+    if self.isChannel or self.phaseLocked or not self:IsAlive(now) then
         return nil
     end
+
+    -- Armed ground traps (Immolation Trap, Explosive Trap, Fire Nova Totem, Freezing/Frost/Snake Trap)
+    -- can sit armed for up to 60s+ and trigger IMMUNE / RESIST / ABSORB with schoolMask = school, 0 (nil), or 1.
+    if self.isTrap then
+        if signal:IsWeaponAvoid() then
+            return nil
+        end
+        local mask = signal.schoolMask
+        if mask and self.school and self.school == mask then
+            -- Exact school match on non-weapon-avoid miss (IMMUNE, RESIST, ABSORB, MISS, etc.)
+        elseif (mask == nil or mask == 1) and SpellCatalog.TRAP_MISS_ACTIONS[signal.action] then
+            -- Ambiguous/physical-masked IMMUNE, RESIST, or ABSORB
+        else
+            return nil
+        end
+        local age = math.max(0, now - (self.appliedAt or self.timestamp or 0))
+        return 0.50 + math.min(0.45, age * 0.005)
+    end
+
     if self.targetKey ~= "_aoe" and self.targetKey ~= activeTargetKey then
+        return nil
+    end
+    if signal:IsSpellOnlyMiss() and (self.school or 1) == 1 then
+        return nil
+    end
+    if signal:IsWeaponAvoid() and (self.school or 1) > 1
+        and not SpellCatalog:IsPhysicalDeliveredAbility(self.spellName) then
         return nil
     end
     local mask = signal.schoolMask
     if mask and self.school and self.school ~= mask then
         -- Ranged/melee-delivered magical DoTs (e.g. Serpent Sting, Wyvern Sting, Black Arrow)
-        -- often emit IMMUNE / MISS / DODGE / PARRY with schoolMask=1 (Physical delivery).
+        -- often emit IMMUNE / MISS / DODGE / PARRY / BLOCK with schoolMask=1 (Physical delivery).
         local act = signal.action
-        local allowPhysDelivery = (mask == 1) and (act == "IMMUNE" or act == "MISS" or act == "DODGE" or act == "PARRY")
+        local isPhysDeliveryAction = (act == "IMMUNE" or act == "MISS" or act == "DODGE" or act == "PARRY" or act == "BLOCK")
+        local allowPhysDelivery = (mask == 1) and isPhysDeliveryAction
+            and SpellCatalog:IsPhysicalDeliveredAbility(self.spellName)
         if not allowPhysDelivery then
             return nil
         end
@@ -906,7 +976,11 @@ function DoTEvent:ScoreInitialMiss(signal, activeTargetKey, now)
 end
 
 function DoTEvent:SpawnInitialMissEvent(signal, now)
-    self:Stop(now, true)
+    if self.isTrap and self.isAoE then
+        self:AdvanceTickPhase(now, signal.unitTarget)
+    else
+        self:Stop(now, true)
+    end
     return MissEvent:New({
         timestamp      = now,
         actorKey       = self.actorKey,
@@ -927,7 +1001,7 @@ function DoTEvent:SpawnInitialMissEvent(signal, now)
         missType       = signal.missLabel,
         auraInstanceID = self.auraInstanceID,
         causeEventID   = self.id,
-        via            = "dot_cast_miss",
+        via            = self.isTrap and "trap_miss" or "dot_cast_miss",
     })
 end
 
@@ -953,11 +1027,28 @@ local function HasPlayerHarmfulAuraOrSecret(unit, spellName)
     return false
 end
 
-function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit)
+function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit, signal)
     if not self:IsAlive(now) then
         return nil
     end
-    if self.school ~= schoolMask then
+    local isMiss = (signal ~= nil and signal.isMiss == true)
+    if self.missOnly and not isMiss then
+        return nil
+    end
+    if isMiss then
+        if signal:IsSpellOnlyMiss() and (self.school or 1) == 1 then
+            return nil
+        end
+        if signal:IsWeaponAvoid() and (self.school or 1) > 1 then
+            return nil
+        end
+        if schoolMask and self.school and self.school ~= schoolMask then
+            return nil
+        end
+        if (not schoolMask) and self.isTrap and (not self.nextTickAt) and not SpellCatalog.TRAP_MISS_ACTIONS[signal.action] then
+            return nil
+        end
+    elseif self.school ~= schoolMask then
         return nil
     end
 
@@ -986,7 +1077,7 @@ function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit)
     local score
     local maxTol
     if self.isTrap and not self.nextTickAt then
-        if (not self.isAoE) and signalUnit and not HasPlayerHarmfulAuraOrSecret(signalUnit, self.spellName) then
+        if (not isMiss) and (not self.isAoE) and signalUnit and not HasPlayerHarmfulAuraOrSecret(signalUnit, self.spellName) then
             return nil
         end
         score = 0.45
@@ -1020,6 +1111,31 @@ end
 
 function DoTEvent:SpawnTickEvent(signal, now, viaOverride)
     self:AdvanceTickPhase(now, signal.unitTarget)
+    if signal.isMiss then
+        local via = viaOverride or (self.isChannel and "channel_miss" or "dot_tick_miss")
+        return MissEvent:New({
+            timestamp      = now,
+            actorKey       = self.actorKey,
+            actorUnit      = self.actorUnit,
+            ownerUnit      = self.ownerUnit,
+            actorGUID      = self.actorGUID,
+            actorName      = self.actorName,
+            isLocalPlayer  = self.isLocalPlayer,
+            targetUnit     = signal.unitTarget,
+            targetName     = signal.targetName or self.targetName,
+            targetKey      = self.targetKey,
+            targetType     = signal.targetType or self.targetType,
+            spellID        = self.spellID,
+            spellName      = self.spellName,
+            icon           = self.icon,
+            school         = signal.schoolMask or self.school or 1,
+            missAction     = signal.action,
+            missType       = signal.missLabel,
+            auraInstanceID = self.auraInstanceID,
+            causeEventID   = self.id,
+            via            = via,
+        })
+    end
     local via = viaOverride or (self.isChannel and "channel_tick" or "dot_phase")
     return DoTTickEvent:New({
         timestamp      = now,
