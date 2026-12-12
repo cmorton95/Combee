@@ -138,6 +138,7 @@ ns.DEFAULTS = {
     summaryBgAlpha = 0.72,
     summaryHoldTime = 8.0,      -- seconds to display post-combat popup (61 = No timeout)
     summaryMaxAbilities = 8,
+    summaryShowHealing = true,
     summaryShowProcs = true,
     summaryShowBuffs = true,
     summaryClickTimeline = true,
@@ -960,6 +961,11 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
     end
     summaryEntries[#summaryEntries + 1] = { name = "Fiery Weapon", icon = icons.fiery, total = 42, school = 4 }
 
+    local healEntries = {
+        { name = "Mend Pet",             icon = icons.pet, total = 372 },
+        { name = "Major Healing Potion", icon = 134834,    total = 215 },
+    }
+    local healTotal = 587
     local procEntries = {
         { name = "Thrash",        icon = icons.thrash,   count = 2 },
         { name = "Quick Strikes", icon = icons.qs,       count = 2 },
@@ -1051,6 +1057,8 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
         showPets = showPets,
         previewTotal = previewTotal,
         summaryEntries = summaryEntries,
+        healEntries = healEntries,
+        healTotal = healTotal,
         procEntries = procEntries,
         buffEntries = buffEntries,
     }

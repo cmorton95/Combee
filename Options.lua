@@ -673,7 +673,8 @@ function OptionsWindow:BuildSummaryTab(page)
     local pctFmt = function(v) return math.floor(v * 100 + 0.5) .. "%" end
 
     local ly = self:AddSectionHeading(sumLeft, -14, "Content & Behavior")
-    ly = self:AddCheckList(sumLeft, ly, 23, {
+    ly = self:AddCheckList(sumLeft, ly, 22, {
+        { key = "summaryShowHealing",   label = "Show healing done section",       cb = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
         { key = "summaryShowProcs",     label = "Show proc counts section",        cb = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
         { key = "summaryShowBuffs",     label = "Show buff contributions section", cb = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
         { key = "summaryClickTimeline", label = "Click popup to open Timeline",    cb = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
@@ -690,8 +691,8 @@ function OptionsWindow:BuildSummaryTab(page)
         beeNote:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.90)
     end)
 
-    ly = ly - 44
-    ly = self:AddSliderList(sumLeft, ly, 38, {
+    ly = ly - 38
+    ly = self:AddSliderList(sumLeft, ly, 36, {
         { key = "summaryHoldTime",     label = "Popup Timeout",       min = 2, max = ns.SUMMARY_NO_TIMEOUT, step = 1, fmt = function(v) return (v >= ns.SUMMARY_NO_TIMEOUT) and "No timeout" or (v .. "s") end },
         { key = "summaryMaxAbilities", label = "Max Abilities Shown", min = 3, max = 12, step = 1, fmt = function(v) return tostring(v) end, on = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
     })

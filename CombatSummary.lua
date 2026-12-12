@@ -13,6 +13,7 @@ local FormatNumber = ns.FormatNumber
 local ApplyShadow  = ns.ApplyShadow
 
 local SUMMARY_MAX_ROWS   = 12
+local SUMMARY_MAX_HEALS  = 6
 local SUMMARY_MAX_PROCS  = 6
 local SUMMARY_MAX_BUFFS  = 6
 local BUFF_SUMMARY_COLOR = ns.BUFF_COLOR
@@ -29,9 +30,10 @@ local BEE_MOTE_COLORS    = {
 }
 
 local SECTION_SPECS = {
-    { key = "damage", maxRows = SUMMARY_MAX_ROWS,  headerSize = 12 },
-    { key = "procs",  maxRows = SUMMARY_MAX_PROCS, headerSize = 11 },
-    { key = "buffs",  maxRows = SUMMARY_MAX_BUFFS, headerSize = 11 },
+    { key = "damage",  maxRows = SUMMARY_MAX_ROWS,  headerSize = 12 },
+    { key = "healing", maxRows = SUMMARY_MAX_HEALS, headerSize = 11 },
+    { key = "procs",   maxRows = SUMMARY_MAX_PROCS, headerSize = 11 },
+    { key = "buffs",   maxRows = SUMMARY_MAX_BUFFS, headerSize = 11 },
 }
 
 local function GetUIScaleRatio(f)
@@ -842,7 +844,7 @@ function CombatSummaryWindow:PaintBackdrop()
     ns.UI.SetEdgesColor(ui.summaryEdges, th.line, bgAlpha > 0.05 and math.min(0.95, bgAlpha + 0.15) or 0)
 end
 
-function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, buffEntries)
+function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
     local db = ns.db
     local th = ns.GetTheme()
     local fontPath = ns.GetFontPath()
@@ -859,6 +861,7 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
     local maxAbilities = ns.Clamp(db.summaryMaxAbilities or 8, 3, SUMMARY_MAX_ROWS)
 
     local hasDmg = type(entries) == "table" and #entries > 0 and grandTotal and grandTotal > 0
+    local hasHeals = (db.summaryShowHealing ~= false) and type(healEntries) == "table" and #healEntries > 0 and healTotal and healTotal > 0
     local hasProcs = (db.summaryShowProcs ~= false) and type(procEntries) == "table" and #procEntries > 0
     local hasBuffs = db.showBuffImpact and (db.summaryShowBuffs ~= false) and type(buffEntries) == "table" and #buffEntries > 0
 
@@ -893,8 +896,27 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
         self:RenderSection("damage", 0, nil, y, padX, sharedOpts)
     end
 
-    if hasProcs then
+    if hasHeals then
         if hasDmg then y = y - 7 end
+        local healCol = (db.colors and db.colors.heal) or ns.DEFAULTS.colors.heal
+        local topHeal = math.max(1, healEntries[1].total or healTotal)
+        sharedOpts.headerColor = healCol
+        sharedOpts.headerText = "Healing  |cffffffff" .. (FormatNumber(healTotal) or "0") .. "|r"
+        sharedOpts.defaultName = "Heal"
+        sharedOpts.barAlpha = 0.16
+        sharedOpts.describeEntry = function(he)
+            local ht = he.total or 0
+            local hPct = math.floor((ht / healTotal) * 100 + 0.5)
+            local frac = ns.Clamp(ht / topHeal, 0.06, 1)
+            return healCol, string.format("%s |cff9aa3ad%d%%|r", FormatNumber(ht) or "0", hPct), frac
+        end
+        y = self:RenderSection("healing", SUMMARY_MAX_HEALS, healEntries, y, padX, sharedOpts)
+    else
+        self:RenderSection("healing", 0, nil, y, padX, sharedOpts)
+    end
+
+    if hasProcs then
+        if hasDmg or hasHeals then y = y - 7 end
         local procCol = (db.colors and db.colors.proc) or ns.DEFAULTS.colors.proc
         local totalProcs = 0
         for i = 1, #procEntries do
@@ -915,7 +937,7 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
     end
 
     if hasBuffs then
-        if hasDmg or hasProcs then y = y - 7 end
+        if hasDmg or hasHeals or hasProcs then y = y - 7 end
         local totalBuffDmg = 0
         for i = 1, #buffEntries do
             totalBuffDmg = totalBuffDmg + (buffEntries[i].total or 0)
@@ -1059,7 +1081,7 @@ function CombatSummaryWindow:ApplyLayout()
     if self.rt.summaryVisible and self.rt.lastSummaryArgs
         and not (self.beeAnimator:IsActive() and self.beeAnimator:GetPhase() == "SUCK") then
         local args = self.rt.lastSummaryArgs
-        self:RenderContents(args[1], args[2], args[3], args[4])
+        self:RenderContents(args[1], args[2], args[3], args[4], args[5], args[6])
         if ui.summaryFrame and self.rt.summaryHoldElapsed >= 0.15 then
             ui.summaryFrame:SetAlpha(self:GetSummaryOpacity())
         end
@@ -1090,10 +1112,11 @@ function CombatSummaryWindow:OnCombatFinalized(report)
     local rawBuffs = report.mergedBuffEntries or report.buffEntries or {}
     local shownProcs = (ns.db.summaryShowProcs ~= false) and rawProcs or {}
     local shownBuffs = (ns.db.showBuffImpact and ns.db.summaryShowBuffs ~= false) and rawBuffs or {}
-    self:Show(report.entries, report.grandTotal, shownProcs, shownBuffs)
+    local shownHeals = (ns.db.summaryShowHealing ~= false) and (report.healEntries or {}) or {}
+    self:Show(report.entries, report.grandTotal, shownProcs, shownBuffs, shownHeals, report.healTotal or 0)
 end
 
-function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries)
+function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
     if ns.IsCombatActive() then return end
     local ui = self.ui
     if not ui.sumAnchor or not ui.summaryFrame or not ns.db or not ns.IsFeatureActive("combatSummary") then return end
@@ -1103,18 +1126,19 @@ function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries)
     end
 
     local hasDmg = type(entries) == "table" and #entries > 0 and grandTotal and grandTotal > 0
+    local hasHeals = (ns.db.summaryShowHealing ~= false) and type(healEntries) == "table" and #healEntries > 0 and healTotal and healTotal > 0
     local hasProcs = (ns.db.summaryShowProcs ~= false) and type(procEntries) == "table" and #procEntries > 0
     local hasBuffs = ns.db.showBuffImpact and (ns.db.summaryShowBuffs ~= false) and type(buffEntries) == "table" and #buffEntries > 0
-    if not hasDmg and not hasProcs and not hasBuffs then
+    if not hasDmg and not hasHeals and not hasProcs and not hasBuffs then
         self:Hide()
         return
     end
 
     self.beeAnimator:Stop(false)
-    self.rt.lastSummaryArgs = { entries, grandTotal, procEntries, buffEntries }
+    self.rt.lastSummaryArgs = { entries, grandTotal, procEntries, buffEntries, healEntries, healTotal }
     self.rt.summaryVisible = true
     self.rt.summaryHoldElapsed = 0
-    self:RenderContents(entries, grandTotal, procEntries, buffEntries)
+    self:RenderContents(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
 
     if ui.summaryHintFS then ui.summaryHintFS:Hide() end
     if ui.summaryClickBtn then ui.summaryClickBtn:SetShown(self:IsTimelineClickable()) end
@@ -1131,7 +1155,7 @@ function CombatSummaryWindow:RunTestPreview()
     end
 
     local sample = ns.BuildSampleCombatPreview(true)
-    self:Show(sample.summaryEntries, sample.previewTotal, sample.procEntries, sample.buffEntries)
+    self:Show(sample.summaryEntries, sample.previewTotal, sample.procEntries, sample.buffEntries, sample.healEntries, sample.healTotal)
 end
 
 function CombatSummaryWindow:SetFeatureActive(activeFlag)

@@ -502,7 +502,9 @@ function DamageFeedClass:RunTestBurst()
                     endSample.summaryEntries,
                     endSample.previewTotal,
                     endSample.procEntries,
-                    endSample.buffEntries
+                    endSample.buffEntries,
+                    endSample.healEntries,
+                    endSample.healTotal
                 )
             end
         end },
