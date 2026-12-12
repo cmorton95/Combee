@@ -222,7 +222,7 @@ function NativeMeterBridgeClass:GetSessionByID(sessionID)
     return session, false
 end
 
-function NativeMeterBridgeClass:GetSourceSpells(sessionType, sessionID, sourceGUID, sourceCreatureID)
+function NativeMeterBridgeClass:GetSourceSpells(sessionType, sessionID, sourceGUID, sourceCreatureID, meterType)
     if not C_DamageMeter or not Enum or not Enum.DamageMeterType then
         return nil, false
     end
@@ -234,12 +234,13 @@ function NativeMeterBridgeClass:GetSourceSpells(sessionType, sessionID, sourceGU
     if not guid and not creatureID then
         return nil, false
     end
+    local mType = meterType or Enum.DamageMeterType.DamageDone
 
     local ok, container
     if sessionID and C_DamageMeter.GetCombatSessionSourceFromID then
-        ok, container = pcall(C_DamageMeter.GetCombatSessionSourceFromID, sessionID, Enum.DamageMeterType.DamageDone, guid, creatureID)
+        ok, container = pcall(C_DamageMeter.GetCombatSessionSourceFromID, sessionID, mType, guid, creatureID)
     elseif sessionType and C_DamageMeter.GetCombatSessionSourceFromType then
-        ok, container = pcall(C_DamageMeter.GetCombatSessionSourceFromType, sessionType, Enum.DamageMeterType.DamageDone, guid, creatureID)
+        ok, container = pcall(C_DamageMeter.GetCombatSessionSourceFromType, sessionType, mType, guid, creatureID)
     end
     if not ok then return nil, false end
     if ns.IsSecret(container) then return nil, true end
@@ -249,6 +250,68 @@ function NativeMeterBridgeClass:GetSourceSpells(sessionType, sessionID, sourceGU
     if ns.IsSecret(spells) then return nil, true end
     if type(spells) ~= "table" then return nil, false end
     return spells, false
+end
+
+function NativeMeterBridgeClass:ResolveNativeHealSpells(combatSpells)
+    if not combatSpells then
+        return {}, 0, false
+    end
+    local byName = {}
+    local totalSum = 0
+    for i = 1, #combatSpells do
+        local sp = combatSpells[i]
+        if ns.IsSecret(sp) then
+            return nil, 0, true
+        end
+        if type(sp) == "table" then
+            if ns.IsSecret(sp.spellID) or ns.IsSecret(sp.totalAmount) then
+                return nil, 0, true
+            end
+            local sid = ns.SafeNumber(sp.spellID)
+            local total = ns.SafeNumber(sp.totalAmount)
+            if sid and total and total > 0 then
+                local rawName, icon = ns.GetSpellInfoSafe(sid)
+                if rawName then
+                    local cleanName = CleanSpellName(rawName) or rawName
+                    totalSum = totalSum + total
+                    local cleanIcon = ns.SafeNumber(icon) or ns.SafeString(icon)
+                    local bucket = byName[cleanName]
+                    if not bucket then
+                        byName[cleanName] = {
+                            name  = cleanName,
+                            icon  = cleanIcon,
+                            total = total,
+                        }
+                    else
+                        bucket.total = bucket.total + total
+                        if not bucket.icon and cleanIcon then bucket.icon = cleanIcon end
+                    end
+                end
+            end
+        end
+    end
+    local roundedTotal = math.floor(totalSum + 0.5)
+    local entries = {}
+    for _, entry in pairs(byName) do
+        entry.total = math.floor(entry.total + 0.5)
+        entry.pct = (roundedTotal > 0) and ((entry.total / roundedTotal) * 100) or 0
+        entries[#entries + 1] = entry
+    end
+    table.sort(entries, ns.SortByTotalDesc)
+    return entries, roundedTotal, false
+end
+
+function NativeMeterBridgeClass:GetPlayerHealSpells(sessionIDOverride)
+    if not C_DamageMeter or not Enum or not Enum.DamageMeterType or Enum.DamageMeterType.HealingDone == nil then
+        return nil, false
+    end
+    local curType = Enum.DamageMeterSessionType and Enum.DamageMeterSessionType.Current
+    local playerGUID = UnitGUID and ns.SafeString(select(2, pcall(UnitGUID, "player"))) or nil
+    if not playerGUID then
+        return nil, false
+    end
+    local queryType = (not sessionIDOverride) and curType or nil
+    return self:GetSourceSpells(queryType, sessionIDOverride, playerGUID, nil, Enum.DamageMeterType.HealingDone)
 end
 
 function NativeMeterBridgeClass:GetLatestSessionID()
@@ -633,6 +696,7 @@ function NativeMeterBridgeClass:ResolveFinalSession(isRapidRecombatFlush)
     end
 
     local entries, grandTotal = {}, 0
+    local healEntries, healTotal = {}, 0
     if session then
         local combatSpells, spellsSecret = self:GetPlayerSpells(session, usedSessionID)
         if spellsSecret then return nil, true end
@@ -640,6 +704,15 @@ function NativeMeterBridgeClass:ResolveFinalSession(isRapidRecombatFlush)
         if resolveSecret then return nil, true end
         entries = resolvedEntries or {}
         grandTotal = filteredTotal or 0
+
+        local rawHealSpells, healSecret = self:GetPlayerHealSpells(usedSessionID)
+        if healSecret then return nil, true end
+        if rawHealSpells then
+            local rHeals, rHealTotal, rHealSecret = self:ResolveNativeHealSpells(rawHealSpells)
+            if rHealSecret then return nil, true end
+            healEntries = rHeals or {}
+            healTotal = rHealTotal or 0
+        end
     end
 
     return {
@@ -650,13 +723,15 @@ function NativeMeterBridgeClass:ResolveFinalSession(isRapidRecombatFlush)
         groupTotalAmount = groupTotalAmount,
         entries          = entries,
         grandTotal       = grandTotal,
+        healEntries      = healEntries,
+        healTotal        = healTotal,
     }, false
 end
 
 function NativeMeterBridgeClass:CheckAndRecordSummarySignature(resolved, totalProcs, missCount, hasGroupDamage)
     local sigSessionKey = resolved.session and tostring(resolved.resolvedID or "cur") or "nodmg"
     local sig = string.format(
-        "%s:%d:%d:%s:%d:%d:%d:%d",
+        "%s:%d:%d:%s:%d:%d:%d:%d:%d",
         sigSessionKey,
         math.floor(resolved.grandTotal + 0.5),
         #resolved.entries,
@@ -664,7 +739,8 @@ function NativeMeterBridgeClass:CheckAndRecordSummarySignature(resolved, totalPr
         totalProcs,
         missCount,
         resolved.groupSourceCount,
-        math.floor(resolved.groupTotalAmount + 0.5)
+        math.floor(resolved.groupTotalAmount + 0.5),
+        math.floor((resolved.healTotal or 0) + 0.5)
     )
     if sig == self.lastSummarySignature then
         self.pendingPostFinalize = false

@@ -1677,9 +1677,11 @@ function CombatControllerClass:FinalizeCombatSession(isRapidRecombatFlush)
 
     local entries = resolved.entries
     local grandTotal = resolved.grandTotal
+    local healEntries = resolved.healEntries or {}
+    local healTotal = resolved.healTotal or 0
     local procEntries, totalProcs = self.ledger:GetProcSummary("player")
     local missCount = self.ledger:GetMissCount("player")
-    local hasLocalActivity = (grandTotal > 0 or totalProcs > 0 or missCount > 0)
+    local hasLocalActivity = (grandTotal > 0 or healTotal > 0 or totalProcs > 0 or missCount > 0)
     local hasGroupDamage = (resolved.session ~= nil and resolved.groupSourceCount > 0 and resolved.groupTotalAmount > 0)
 
     if (not hasLocalActivity) and (not hasGroupDamage) then
@@ -1717,6 +1719,8 @@ function CombatControllerClass:FinalizeCombatSession(isRapidRecombatFlush)
         enemyName         = self.ledger.enemyName,
         entries           = entries,
         grandTotal        = grandTotal,
+        healEntries       = healEntries,
+        healTotal         = healTotal,
         procEntries       = procEntries,
         totalProcs        = totalProcs,
         buffEntries       = buffEntries,
