@@ -10,9 +10,16 @@ local ADDON, ns = ...
 --------------------------------------------------------------------------------
 
 local UI                 = ns.UI
+local UIControls         = ns.UIControls
 local Clamp              = ns.Clamp
 local FormatNumber       = ns.FormatNumber
 local HideTooltipIfOwned = UI.HideTooltipIfOwned
+
+local VIEW_MODE_ITEMS = {
+    { value = "TRACKS", label = "Tracks" },
+    { value = "DPS",    label = "DPS Graph" },
+    { value = "HPS",    label = "HPS Graph" },
+}
 
 local DEFAULT_GRAPH_SECONDS = 20.0
 local DEFAULT_TRACK_SECONDS = 10.0
@@ -59,11 +66,13 @@ function TimelineWindow:Init()
     self.gridLines   = {}
     self.rulerLabels = {}
 
+    self.themeGroup = ns.ThemeGroup:New()
     self.tracksView = ns.TimelineTracksView:New()
     self.graphView  = ns.TimelineGraphView:New()
     self.views = {
         TRACKS = self.tracksView,
         DPS    = self.graphView,
+        HPS    = self.graphView,
     }
     self.activeView = self.tracksView
 
@@ -375,37 +384,13 @@ end
 
 function TimelineWindow:UpdateViewToggleVisuals()
     local ui = self.ui
-    if not ui.viewSwitch then return end
+    if not ui.win then return end
     local th = ns.GetTheme()
-    local isGraph = (self.state.viewMode == "DPS")
 
-    local switchSkinned = ns.PaintBlizzButtonSkin(ui.viewSwitch, "normal", false)
-    if switchSkinned then
-        ui.viewSwitch.bg:SetAlpha(0)
-        UI.SetEdgesColor(ui.viewSwitch.edges, th.line, 0)
-    else
-        ui.viewSwitch.bg:SetAlpha(1)
-        ui.viewSwitch.bg:SetColorTexture(th.btn[1], th.btn[2], th.btn[3], 1)
-        UI.SetEdgesColor(ui.viewSwitch.edges, isGraph and th.accent or th.line, isGraph and 0.85 or 1)
+    if ui.viewDropdown then
+        ui.viewDropdown:SetValue(self.state.viewMode)
     end
-
-    if isGraph then
-        ui.switchTracksFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.90)
-        ui.switchGraphFS:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1)
-        ui.switchTrack.bg:SetColorTexture(th.accent[1] * 0.28, th.accent[2] * 0.28, th.accent[3] * 0.28, 0.95)
-        UI.SetEdgesColor(ui.switchTrack.edges, th.accent, 0.75)
-        ui.switchThumb:ClearAllPoints()
-        ui.switchThumb:SetPoint("RIGHT", ui.switchTrack, "RIGHT", -2, 0)
-        ui.switchThumb:SetColorTexture(th.accent[1], th.accent[2], th.accent[3], 1)
-    else
-        ui.switchTracksFS:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 1)
-        ui.switchGraphFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.90)
-        ui.switchTrack.bg:SetColorTexture(th.track[1], th.track[2], th.track[3], 1)
-        UI.SetEdgesColor(ui.switchTrack.edges, th.line, 0.90)
-        ui.switchThumb:ClearAllPoints()
-        ui.switchThumb:SetPoint("LEFT", ui.switchTrack, "LEFT", 2, 0)
-        ui.switchThumb:SetColorTexture(th.text[1], th.text[2], th.text[3], 0.92)
-    end
+    self.themeGroup:ApplyAll(th)
 
     if ui.zoomFitBtn then
         local fitSkinned = ns.PaintBlizzButtonSkin(ui.zoomFitBtn, "normal", false)
@@ -480,7 +465,7 @@ end
 
 function TimelineWindow:SetViewMode(nextMode)
     local st   = self.state
-    local mode = (nextMode == "DPS") and "DPS" or "TRACKS"
+    local mode = (nextMode == "DPS" or nextMode == "HPS") and nextMode or "TRACKS"
     if mode == st.viewMode then return end
 
     local oldVis  = self:GetActiveVisibleSeconds()
@@ -490,9 +475,12 @@ function TimelineWindow:SetViewMode(nextMode)
         ns.db.timelineViewMode = st.viewMode
     end
 
-    if st.viewMode == "DPS" and st.currentData then
-        local dur = math.max(1.0, st.currentData.duration or 1.0)
-        st.graphVisibleSec = Clamp(st.graphVisibleSec, math.min(4.0, dur), dur)
+    if st.viewMode == "DPS" or st.viewMode == "HPS" then
+        self.graphView:SetMetricMode(st.viewMode)
+        if st.currentData then
+            local dur = math.max(1.0, st.currentData.duration or 1.0)
+            st.graphVisibleSec = Clamp(st.graphVisibleSec, math.min(4.0, dur), dur)
+        end
     end
 
     local newVis = self:GetActiveVisibleSeconds()
@@ -581,6 +569,9 @@ function TimelineWindow:BuildWindow()
     win:SetScript("OnHide", function(f)
         selfWin:StopPanDrag()
         selfWin.graphView:StopHover()
+        if UIControls and UIControls.CloseDropdownMenu then
+            UIControls:CloseDropdownMenu()
+        end
         UI.HideTooltipIfDescendant(f)
     end)
     win:SetClampedToScreen(true)
@@ -614,56 +605,22 @@ function TimelineWindow:BuildWindow()
     end)
     closeBtn:SetScript("OnClick", function() win:Hide() end)
 
-    local viewSwitch = CreateFrame("Button", nil, win)
-    ui.viewSwitch = viewSwitch
-    viewSwitch:SetSize(148, 22)
-    viewSwitch:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
-    viewSwitch.bg    = UI.Fill(viewSwitch, th.btn)
-    viewSwitch.edges = UI.Border(viewSwitch, th.line)
-    ns.EnsureBlizzButtonSkin(viewSwitch, "control")
+    local viewDropdown = UIControls:CreateDropdown(
+        win,
+        148,
+        "View",
+        VIEW_MODE_ITEMS,
+        function(val)
+            selfWin:SetViewMode(val)
+        end,
+        36,
+        self.themeGroup
+    )
+    ui.viewDropdown = viewDropdown
+    viewDropdown:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
+    viewDropdown:SetValue(self.state.viewMode)
 
-    ui.switchTracksFS = UI.MakeText(viewSwitch, 10, th.text, "LEFT", true)
-    ui.switchTracksFS:SetPoint("LEFT", 8, 0)
-    ui.switchTracksFS:SetText("Tracks")
-
-    local switchTrack = CreateFrame("Frame", nil, viewSwitch)
-    ui.switchTrack = switchTrack
-    switchTrack:SetSize(28, 14)
-    switchTrack:SetPoint("CENTER", viewSwitch, "CENTER", -10, 0)
-    switchTrack.bg    = UI.Fill(switchTrack, th.track)
-    switchTrack.edges = UI.Border(switchTrack, th.line)
-
-    ui.switchThumb = switchTrack:CreateTexture(nil, "OVERLAY")
-    ui.switchThumb:SetSize(11, 10)
-    ui.switchThumb:SetPoint("LEFT", switchTrack, "LEFT", 2, 0)
-
-    ui.switchGraphFS = UI.MakeText(viewSwitch, 10, th.dim, "RIGHT", true)
-    ui.switchGraphFS:SetPoint("RIGHT", -8, 0)
-    ui.switchGraphFS:SetText("DPS Graph")
-
-    viewSwitch:SetScript("OnEnter", function(btn)
-        local cur = ns.GetTheme()
-        if not ns.PaintBlizzButtonSkin(btn, "hover", false) then
-            btn.bg:SetColorTexture(cur.btnHov[1], cur.btnHov[2], cur.btnHov[3], 1)
-            UI.SetEdgesColor(btn.edges, cur.accent, 0.95)
-        end
-        if GameTooltip then
-            GameTooltip:SetOwner(btn, "ANCHOR_TOP")
-            GameTooltip:ClearLines()
-            GameTooltip:AddLine("Switch Timeline View", 1, 1, 1)
-            GameTooltip:AddLine("Toggle between Ability Rows and the DPS Line Graph.", 0.80, 0.85, 0.90, true)
-            GameTooltip:Show()
-        end
-    end)
-    viewSwitch:SetScript("OnLeave", function(btn)
-        HideTooltipIfOwned(btn)
-        selfWin:UpdateViewToggleVisuals()
-    end)
-    viewSwitch:SetScript("OnClick", function()
-        selfWin:SetViewMode(selfWin.state.viewMode == "DPS" and "TRACKS" or "DPS")
-    end)
-
-    ui.titleFS:SetPoint("RIGHT", viewSwitch, "LEFT", -10, 0)
+    ui.titleFS:SetPoint("RIGHT", viewDropdown, "LEFT", -10, 0)
 
     ui.statsFS = UI.MakeText(win, 11, th.dim, "LEFT", true)
     ui.statsFS:SetPoint("TOPLEFT", 20, -35)
@@ -859,7 +816,8 @@ function TimelineWindow:Open(snapshot, actorLabel)
     end
 
     local st = self.state
-    st.viewMode          = (ns.db and ns.db.timelineViewMode == "DPS") and "DPS" or "TRACKS"
+    local savedMode = ns.db and ns.db.timelineViewMode
+    st.viewMode          = (savedMode == "DPS" or savedMode == "HPS") and savedMode or "TRACKS"
     st.currentActorLabel = ns.SafeString(actorLabel) or ns.SafeString(data.actorName)
     st.currentData       = data
 
@@ -871,19 +829,28 @@ function TimelineWindow:Open(snapshot, actorLabel)
     self:BuildWindow()
     self.tracksView:SetSnapshot(data, st.currentActorLabel)
     self.graphView:SetSnapshot(data, st.currentActorLabel)
+    if st.viewMode == "DPS" or st.viewMode == "HPS" then
+        self.graphView:SetMetricMode(st.viewMode)
+    end
     self:ApplyWindowChrome()
 
     local total  = data.grandTotal or 0
     local dps    = ns.RoundTenth(total / dur)
+    local hTotal = data.healTotal or 0
     local dimHex = ns.ColorToHex(ns.GetTheme().dim)
+    local healPart = ""
+    if hTotal > 0 then
+        local hps = ns.RoundTenth(hTotal / dur)
+        healPart = string.format("   •   Healing: %s (%.1f HPS)", FormatNumber(hTotal) or "0", hps)
+    end
     local note   = ""
     if data.untrackedGroup then
         note = "   •   " .. dimHex .. "(ability totals only — group size above timeline threshold)|r"
     elseif data.limitedHits then
         note = "   •   " .. dimHex .. "(observed casts & ~cadence — per-hit logs restricted for other players)|r"
     end
-    self.ui.statsFS:SetText(string.format("Duration: %.1fs   •   Total Damage: %s   •   %.1f DPS%s",
-        dur, FormatNumber(total) or "0", dps, note))
+    self.ui.statsFS:SetText(string.format("Duration: %.1fs   •   Damage: %s (%.1f DPS)%s%s",
+        dur, FormatNumber(total) or "0", dps, healPart, note))
 
     -- Prebuild rows once when opening on TRACKS so maxScrollY is ready for ApplyViewLayout
     if st.viewMode == "TRACKS" then
