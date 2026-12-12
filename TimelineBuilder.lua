@@ -1146,7 +1146,7 @@ function TimelineBuilderClass:BuildGraphModel(data, metricMode)
     local samples = {}
 
     if data.untrackedGroup or #impulses == 0 then
-        local flat = (grandTotal > 0) and avgDPS or 0
+        local flat = (totalVal > 0) and avgDPS or 0
         for k = 0, nSteps do
             samples[k + 1] = { t = k * sampleDt, dps = flat, cumDPS = flat }
         end
@@ -1193,7 +1193,7 @@ function TimelineBuilderClass:BuildGraphModel(data, metricMode)
         for k = 1, nSteps do
             area = area + 0.5 * (samples[k].dps + samples[k + 1].dps) * sampleDt
         end
-        local refTotal = (grandTotal > 0) and grandTotal or cumDmg
+        local refTotal = (totalVal > 0) and totalVal or cumDmg
         if area > 0.01 and refTotal > 0 then
             local scale = refTotal / area
             for k = 1, #samples do
