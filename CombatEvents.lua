@@ -705,9 +705,6 @@ function CastEvent:MatchesDirectSignal(signal, actorState, strictSchoolOnly)
         if not actorState or not actorState:IsPetAttackingTarget() then
             return false
         end
-        if (now - (actorState.lastPlayerCastTime or 0)) <= 0.12 then
-            return false
-        end
     end
 
     if signal.isMiss then

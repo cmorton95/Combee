@@ -236,7 +236,8 @@ end
 local SWING_TYPE_MAIN_HAND = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand) or 0
 local SWING_TYPE_OFF_HAND  = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.OffHand) or 1
 local SWING_TYPE_RANGED    = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.Ranged) or 2
-local NATIVE_SWING_TTL     = 0.55
+-- PLAYER_SWING fires at swing-animation start; UNIT_COMBAT impact arrives ~0.42s-0.75s later.
+local NATIVE_SWING_TTL     = 0.85
 
 local function SupportsNativePlayerSwing()
     if Enum and Enum.PlayerSwingType ~= nil then
@@ -271,6 +272,12 @@ function PlayerCombatState:Init(actorKey, unit)
     self.lastOHSwing           = 0
     self.nextPetSwing          = 0
     self.lastPetSwing          = 0
+    self.lastPetMeleeCastTime  = 0
+    self.petTargetEngageAt     = 0
+    self.petConfirmedInMelee   = false
+    self.petRangeSpellSlot     = nil
+    self.petRangeSpellID       = nil
+    self.petRangeSpellName     = nil
     self.extraSwingCredits     = 0
     self.extraSwingExpires     = 0
     self.lastExtraAttackTime   = 0
@@ -401,6 +408,11 @@ function PlayerCombatState:ResetSwingTimers(now)
     self.lastPetSwing      = 0
     self.extraSwingCredits = 0
     self.extraSwingExpires = 0
+    self:RefreshPetMeleeRangeSpell()
+    if self:CheckPetMeleeRange(ns.GetActiveEnemyUnit()) ~= true then
+        self.petConfirmedInMelee = false
+        self.petTargetEngageAt = 0
+    end
 end
 
 function PlayerCombatState:AdvanceMainHandSwing(now)
@@ -471,36 +483,214 @@ function PlayerCombatState:IsAutoAttacking()
     return IsCurrentAutoAttackSpell()
 end
 
+function PlayerCombatState:RefreshPetMeleeRangeSpell()
+    self.petRangeSpellSlot = nil
+    self.petRangeSpellID   = nil
+    self.petRangeSpellName = nil
+
+    local petBank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Pet) or nil
+    if petBank and C_SpellBook and C_SpellBook.GetSpellBookItemName then
+        for i = 1, 24 do
+            local ok, sName = pcall(C_SpellBook.GetSpellBookItemName, i, petBank)
+            local clean = ok and ns.SafeString(sName) or nil
+            if not clean or clean == "" then break end
+            local base = ns.CleanSpellName(clean) or clean
+            if SpellCatalog.PET_MELEE_RANGE_SPELLS[base] then
+                self.petRangeSpellSlot = i
+                self.petRangeSpellName = base
+                if C_SpellBook.GetSpellBookItemInfo then
+                    local okI, info = pcall(C_SpellBook.GetSpellBookItemInfo, i, petBank)
+                    if okI and not ns.IsSecret(info) and type(info) == "table" then
+                        self.petRangeSpellID = ns.SafeNumber(info.spellID)
+                    end
+                end
+                return
+            end
+        end
+    elseif GetSpellBookItemName then
+        for i = 1, 24 do
+            local ok, sName = pcall(GetSpellBookItemName, i, "pet")
+            local clean = ok and ns.SafeString(sName) or nil
+            if not clean or clean == "" then break end
+            local base = ns.CleanSpellName(clean) or clean
+            if SpellCatalog.PET_MELEE_RANGE_SPELLS[base] then
+                self.petRangeSpellSlot = i
+                self.petRangeSpellName = base
+                return
+            end
+        end
+    end
+
+    if GetPetActionInfo then
+        for i = 1, 10 do
+            local ok, aName, _, isToken, _, _, _, aSpellID = pcall(GetPetActionInfo, i)
+            if ok and not ns.SafeBool(isToken) then
+                local clean = ns.SafeString(aName)
+                local base = clean and (ns.CleanSpellName(clean) or clean) or nil
+                if base and SpellCatalog.PET_MELEE_RANGE_SPELLS[base] then
+                    self.petRangeSpellName = base
+                    self.petRangeSpellID = ns.SafeNumber(aSpellID)
+                    return
+                end
+            end
+        end
+    end
+end
+
+local function NormalizeSpellRangeResult(val)
+    if ns.IsSecret(val) or val == nil then
+        return nil
+    end
+    if val == true or val == 1 then
+        return true
+    end
+    if val == false or val == 0 then
+        return false
+    end
+    return nil
+end
+
+function PlayerCombatState:CheckPetMeleeRange(enemyUnit)
+    local u = enemyUnit or ns.GetActiveEnemyUnit()
+    if not u then return nil end
+    if not self.petRangeSpellSlot and not self.petRangeSpellID and not self.petRangeSpellName then
+        self:RefreshPetMeleeRangeSpell()
+    end
+
+    local petBank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Pet) or nil
+    if self.petRangeSpellSlot then
+        if petBank and C_SpellBook and C_SpellBook.IsSpellBookItemInRange then
+            local ok, res = pcall(C_SpellBook.IsSpellBookItemInRange, self.petRangeSpellSlot, petBank, u)
+            if ok then
+                local norm = NormalizeSpellRangeResult(res)
+                if norm ~= nil then return norm end
+            end
+        end
+        if IsSpellInRange then
+            local ok, res = pcall(IsSpellInRange, self.petRangeSpellSlot, "pet", u)
+            if ok then
+                local norm = NormalizeSpellRangeResult(res)
+                if norm ~= nil then return norm end
+            end
+        end
+    end
+
+    local key = self.petRangeSpellID or self.petRangeSpellName
+    if key then
+        if C_Spell and C_Spell.IsSpellInRange then
+            local ok, res = pcall(C_Spell.IsSpellInRange, key, u)
+            if ok then
+                local norm = NormalizeSpellRangeResult(res)
+                if norm ~= nil then return norm end
+            end
+        end
+        if IsSpellInRange and type(key) == "string" then
+            local ok, res = pcall(IsSpellInRange, key, u)
+            if ok then
+                local norm = NormalizeSpellRangeResult(res)
+                if norm ~= nil then return norm end
+            end
+        end
+    end
+    return nil
+end
+
+function PlayerCombatState:RecordPetCast(spellName, now)
+    local t = now or GetTime()
+    local base = spellName and (ns.CleanSpellName(spellName) or spellName) or nil
+    if base and SpellCatalog.PET_RUN_IN_SPELLS[base] then
+        -- Gap-closers / run-in buffs (Furious Howl, Dash, Dive, Prowl) do NOT prove melee range!
+        return
+    end
+    self.lastPetCastTime = t
+    if base and (SpellCatalog.PET_MELEE_RANGE_SPELLS[base] or not SpellCatalog.NON_DAMAGING_PET_CASTS[base]) then
+        self.lastPetMeleeCastTime = t
+        self.petConfirmedInMelee = true
+    end
+end
+
 function PlayerCombatState:IsPetAttackingTarget()
     if not UnitExists then return false end
     local pUnit = self.petUnit or "pet"
     local okP, hasPet = pcall(UnitExists, pUnit)
-    if not okP or not ns.SafeBool(hasPet) then return false end
+    if not okP or not ns.SafeBool(hasPet) then
+        self.petTargetEngageAt = 0
+        self.petConfirmedInMelee = false
+        return false
+    end
     if UnitIsDeadOrGhost then
         local okD, dead = pcall(UnitIsDeadOrGhost, pUnit)
-        if okD and ns.SafeBool(dead) then return false end
+        if okD and ns.SafeBool(dead) then
+            self.petTargetEngageAt = 0
+            self.petConfirmedInMelee = false
+            return false
+        end
     end
+
+    local now = GetTime()
     local enemyUnit = ns.GetActiveEnemyUnit()
+    local targetMatched = nil
     if enemyUnit and UnitIsUnit then
         local ptUnit = pUnit .. "target"
         local okPT, hasPT = pcall(UnitExists, ptUnit)
-        if okPT and ns.SafeBool(hasPT) then
+        if okPT and not ns.IsSecret(hasPT) then
+            if not hasPT then
+                self.petTargetEngageAt = 0
+                self.petConfirmedInMelee = false
+                return false
+            end
             local okU, same = pcall(UnitIsUnit, ptUnit, enemyUnit)
             if okU and not ns.IsSecret(same) then
-                return same == true
+                if not same then
+                    self.petTargetEngageAt = 0
+                    self.petConfirmedInMelee = false
+                    return false
+                end
+                targetMatched = true
+                if self.petTargetEngageAt == 0 then
+                    self.petTargetEngageAt = now
+                end
             end
         end
     end
-    if UnitAffectingCombat then
-        local okC, petInCombat = pcall(UnitAffectingCombat, pUnit)
-        if okC and ns.SafeBool(petInCombat) then
-            return true
+
+    if targetMatched == nil then
+        local inPetCombat = false
+        if UnitAffectingCombat then
+            local okC, petInCombat = pcall(UnitAffectingCombat, pUnit)
+            inPetCombat = okC and ns.SafeBool(petInCombat)
+        end
+        if (not inPetCombat) and ((now - self.lastPetMeleeCastTime) > 2.5) then
+            return false
         end
     end
-    return (GetTime() - self.lastPetCastTime) <= 2.5
+
+    -- Authoritative 5-yard pet melee spell range check when readable:
+    local inMeleeRange = self:CheckPetMeleeRange(enemyUnit)
+    if inMeleeRange == false then
+        self.petConfirmedInMelee = false
+        return false
+    elseif inMeleeRange == true then
+        self.petConfirmedInMelee = true
+        return true
+    end
+
+    -- Fallback when range API returns nil/secret: if the pet just acquired the target while
+    -- the player is at range, wait for a melee pet cast (Growl/Bite/Claw), player melee, or 1.85s run-in.
+    if self.petConfirmedInMelee
+        or self:IsAutoAttacking()
+        or self.lastMHSwing > 0
+        or ((now - self.lastPetMeleeCastTime) <= 4.0) then
+        return true
+    end
+    if self.petTargetEngageAt > 0 and (now - self.petTargetEngageAt) < 1.85 then
+        return false
+    end
+    return true
 end
 
 function PlayerCombatState:RefreshPetAttackSpeed()
+    self:RefreshPetMeleeRangeSpell()
     local prevPet, ps = ActorCombatState.RefreshPetAttackSpeed(self)
     if ps and prevPet and prevPet > 0 and prevPet ~= ps then
         local now = GetTime()
@@ -980,8 +1170,9 @@ function PlayerCombatState:DebugMeleeSummary(now, isGrouped)
         and (self.lastOHSwing > 0 and string.format("%.2f", now - self.nextOH) or "first")
         or "none"
     local enemy = ns.GetActiveEnemyUnit() or "none"
+    local pRng = self:CheckPetMeleeRange(enemy ~= "none" and enemy or nil)
     return string.format(
-        "u=%s auto=%s cur6603=%s native=%s q=%d spd=%.2f/%s pSpd=%.2f dMH=%s dOH=%s petTgt=%s grp=%s",
+        "u=%s auto=%s cur6603=%s native=%s q=%d spd=%.2f/%s pSpd=%.2f dMH=%s dOH=%s petTgt=%s petRng=%s grp=%s",
         enemy,
         tostring(self.isAutoAttacking),
         cur6603,
@@ -993,6 +1184,7 @@ function PlayerCombatState:DebugMeleeSummary(now, isGrouped)
         dMH,
         dOH,
         tostring(self:IsPetAttackingTarget()),
+        pRng == nil and "?" or tostring(pRng),
         tostring(isGrouped)
     )
 end

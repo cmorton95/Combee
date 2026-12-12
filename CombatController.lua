@@ -715,7 +715,7 @@ function CombatControllerClass:HandlePetCastSucceeded(actor, petUnit, rawSpellID
     end
 
     if actor.isLocal then
-        actor.lastPetCastTime = now
+        actor:RecordPetCast(pName, now)
         if pName and not SpellCatalog.NON_DAMAGING_PET_CASTS[pName] then
             local petCast = CastEvent:New({
                 timestamp        = now,
@@ -2007,6 +2007,7 @@ function CombatControllerClass:RegisterEvents()
         SafeRegisterUnit(self.frames.pet, "UNIT_ATTACK_SPEED", "pet")
         SafeRegisterUnit(self.frames.pet, "UNIT_COMBAT", "pet")
         SafeRegisterUnit(self.frames.pet, "UNIT_PET", "player")
+        SafeRegister(self.frames.pet, "PET_BAR_UPDATE")
     end
     if self.frames.playerCombat then
         SafeRegisterUnit(self.frames.playerCombat, "UNIT_COMBAT", "player")
@@ -2066,6 +2067,10 @@ local function OnEnemySelectionChanged(ctrl, event)
     ctrl.attribution:ResetTargetAuraScans()
     if event == "PLAYER_TARGET_CHANGED" then
         ctrl.ledger:ClearTargetAuraLinks()
+    end
+    if ctrl.playerState:CheckPetMeleeRange(ns.GetActiveEnemyUnit()) ~= true then
+        ctrl.playerState.petConfirmedInMelee = false
+        ctrl.playerState.petTargetEngageAt = 0
     end
     if ctrl.inCombat then
         ctrl:CaptureActiveEnemyContext()
@@ -2221,6 +2226,8 @@ function CombatControllerClass:InitFrames()
             end
         elseif event == "UNIT_PET" then
             ctrl.playerState:RefreshPetAttackSpeed()
+        elseif event == "PET_BAR_UPDATE" then
+            ctrl.playerState:RefreshPetMeleeRangeSpell()
         elseif event == "UNIT_COMBAT" and ns.SafeString(unit) == "pet" then
             ctrl:HandleFriendlyHealCombat(unit, a2, a3, a4, a5)
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" and ns.SafeString(unit) == "pet" then

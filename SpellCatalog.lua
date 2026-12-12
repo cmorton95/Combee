@@ -198,6 +198,30 @@ SpellCatalogClass.NON_DAMAGING_PET_CASTS = {
     ["Seduction"]           = true,
 }
 
+-- 5-yard pet target abilities used to verify pet melee range and confirm arrival on target
+SpellCatalogClass.PET_MELEE_RANGE_SPELLS = {
+    ["Growl"]          = true,
+    ["Bite"]           = true,
+    ["Claw"]           = true,
+    ["Gore"]           = true,
+    ["Smack"]          = true,
+    ["Ravage"]         = true,
+    ["Screech"]        = true,
+    ["Scorpid Poison"] = true,
+    ["Cower"]          = true,
+    ["Torment"]        = true,
+    ["Lash of Pain"]   = true,
+    ["Suffering"]      = true,
+}
+
+-- Self/gap-closer pet casts often used while sprinting toward an enemy from range
+SpellCatalogClass.PET_RUN_IN_SPELLS = {
+    ["Dash"]         = true,
+    ["Dive"]         = true,
+    ["Furious Howl"] = true,
+    ["Prowl"]        = true,
+}
+
 SpellCatalogClass.MISS_LABELS = {
     MISS    = "Miss",
     DODGE   = "Dodge",
