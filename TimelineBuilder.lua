@@ -357,7 +357,7 @@ end
 --------------------------------------------------------------------------------
 -- Local Player Exact Timeline Snapshot (Queries CombatLedger)
 --------------------------------------------------------------------------------
-function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTotal, procEntries, buffEntries)
+function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
     local t0, t1, duration = ledger:GetEffectiveBounds("player")
 
     local allocatedEvents = ledger:AllocateDamageTotals("player", damageEntries or {})
@@ -459,6 +459,57 @@ function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTot
         damageTracks[#damageTracks + 1] = missedOnlyTracks[i]
     end
 
+    local healHitsByCanon = {}
+    for i = 1, #ledger.events do
+        local ev = ledger.events[i]
+        if ev.kind == "HEAL" and ev:BelongsToLocalPlayer() and (ev.timestamp or 0) >= (t0 - 0.5) and (ev.timestamp or 0) <= (t1 + 0.5) then
+            local canon = CanonicalSpellName(ev.spellName)
+            local list = healHitsByCanon[canon]
+            if not list then
+                list = {}
+                healHitsByCanon[canon] = list
+            end
+            list[#list + 1] = ev
+        end
+    end
+
+    local healTracks = {}
+    local consumedHealCanons = {}
+    for i = 1, #(healEntries or {}) do
+        local he = healEntries[i]
+        local canon = CanonicalSpellName(he.name)
+        local tot = he.total or 0
+        local hits = {}
+        local rawList = (not consumedHealCanons[canon]) and healHitsByCanon[canon] or nil
+        if rawList and #rawList > 0 then
+            consumedHealCanons[canon] = true
+            local weightSum = 0
+            for j = 1, #rawList do
+                weightSum = weightSum + (rawList[j].isCrit and 1.5 or 1.0)
+            end
+            for j = 1, #rawList do
+                local ev = rawList[j]
+                local w = ev.isCrit and 1.5 or 1.0
+                ev.resolvedHeal = (weightSum > 0) and (tot * (w / weightSum)) or 0
+                hits[#hits + 1] = ev:ToTimelineHit(t0, duration)
+            end
+            table.sort(hits, SortTimelineHits)
+        elseif tot > 0 then
+            local _, hMeta = SpellCatalog:ClassifyHeal(he.name)
+            local step = (hMeta and hMeta.period) or 3.0
+            hits = BuildEstimatedCadenceHits(tot, 0, duration, duration, step, nil, (i - 1) * 0.13)
+            for j = 1, #hits do
+                hits[j].isHeal = true
+            end
+        end
+        healTracks[#healTracks + 1] = {
+            name  = he.name,
+            icon  = he.icon,
+            total = tot,
+            hits  = hits,
+        }
+    end
+
     local _, _, procEvents = ledger:GetProcSummary("player")
     local buffTracks, procTracks = self:BuildBuffAndProcTracks(
         ledger:GetBuffMap("player"),
@@ -473,7 +524,9 @@ function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTot
     return {
         duration     = duration,
         grandTotal   = grandTotal or 0,
+        healTotal    = healTotal or 0,
         damageTracks = damageTracks,
+        healTracks   = healTracks,
         buffTracks   = buffTracks,
         procTracks   = procTracks,
     }
@@ -959,26 +1012,28 @@ local function MergeClusterExtra(cur, extra)
     cur.extras[#cur.extras + 1] = extra
 end
 
-function TimelineBuilderClass:BuildGraphModel(data)
+function TimelineBuilderClass:BuildGraphModel(data, metricMode)
     if not data then return nil end
+    local isHPS = (metricMode == "HPS")
     local dur = math.max(1.0, data.duration or 1.0)
-    local grandTotal = data.grandTotal or 0
-    local avgDPS = grandTotal / dur
+    local totalVal = isHPS and (data.healTotal or 0) or (data.grandTotal or 0)
+    local avgDPS = totalVal / dur
 
     local impulses = {}
     local rawEvents = {}
     local procTimesByName = {}
 
-    for _, dt in ipairs(data.damageTracks or {}) do
-        local name = dt.name or "Attack"
-        local meta = SpellCatalog:GetTimelineMeta(name)
-        local isAuto = SpellCatalog:IsAutoAttackName(name)
+    local sourceTracks = isHPS and (data.healTracks or {}) or (data.damageTracks or {})
+    for _, dt in ipairs(sourceTracks) do
+        local name = dt.name or (isHPS and "Heal" or "Attack")
+        local meta = (not isHPS) and SpellCatalog:GetTimelineMeta(name) or nil
+        local isAuto = (not isHPS) and SpellCatalog:IsAutoAttackName(name)
         local isPassiveOrPureDot = (meta and (meta.isPassive or (meta.isDot and not meta.hasDirectHit))) == true
 
         for _, hit in ipairs(dt.hits or {}) do
             local t = Clamp(ns.SafeNumber(hit.t) or 0, 0, dur)
             local dmg = ns.SafeNumber(hit.damage) or 0
-            local isMiss = (hit.isMiss == true)
+            local isMiss = (not isHPS) and (hit.isMiss == true)
             local isCrit = (not isMiss) and (hit.isCrit == true)
             local isEst = (hit.isEstimated == true)
 
@@ -1003,7 +1058,7 @@ function TimelineBuilderClass:BuildGraphModel(data)
             rawEvents[#rawEvents + 1] = {
                 t           = t,
                 tBucket     = math.floor(t * 2000 + 0.5),
-                kind        = isMiss and "miss" or "damage",
+                kind        = isHPS and "heal" or (isMiss and "miss" or "damage"),
                 name        = name,
                 icon        = dt.icon,
                 school      = dt.school or 1,
@@ -1015,6 +1070,7 @@ function TimelineBuilderClass:BuildGraphModel(data)
                 isEstimated = isEst,
                 isRoutine   = isRoutine,
                 targetType  = hit.targetType,
+                targetName  = hit.targetName,
                 priority    = prio,
                 seq         = #rawEvents + 1,
             }
@@ -1278,14 +1334,15 @@ function TimelineBuilderClass:BuildGraphModel(data)
     end
 
     return {
-        duration = dur,
-        avgDPS   = avgDPS,
-        peakDPS  = peakDPS,
-        yMax     = yMax,
-        yTicks   = yTicks,
-        samples  = samples,
-        sampleDt = sampleDt,
-        actions  = actions,
+        metricMode = isHPS and "HPS" or "DPS",
+        duration   = dur,
+        avgDPS     = avgDPS,
+        peakDPS    = peakDPS,
+        yMax       = yMax,
+        yTicks     = yTicks,
+        samples    = samples,
+        sampleDt   = sampleDt,
+        actions    = actions,
     }
 end
 

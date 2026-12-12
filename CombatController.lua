@@ -1706,8 +1706,8 @@ function CombatControllerClass:FinalizeCombatSession(isRapidRecombatFlush)
         if phaseTotal > 0 and ns.BuffImpact then
             buffEntries = ns.BuffImpact:CalculatePlayerContributions(self.ledger, phaseEntries, phaseTotal)
         end
-        if ns.TimelineBuilder and (phaseTotal > 0 or missCount > 0 or prevPhase ~= nil or not ns.TimelineBuilder:GetLastSnapshot()) then
-            timelineSnapshot = ns.TimelineBuilder:BuildLocalSnapshot(self.ledger, phaseEntries, phaseTotal, procEntries, buffEntries)
+        if ns.TimelineBuilder and (phaseTotal > 0 or healTotal > 0 or missCount > 0 or prevPhase ~= nil or not ns.TimelineBuilder:GetLastSnapshot()) then
+            timelineSnapshot = ns.TimelineBuilder:BuildLocalSnapshot(self.ledger, phaseEntries, phaseTotal, procEntries, buffEntries, healEntries, healTotal)
         end
     end
 

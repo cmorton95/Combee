@@ -1073,6 +1073,17 @@ function HealEvent:DescribeFeed()
     }
 end
 
+function HealEvent:ToTimelineHit(t0, duration)
+    return {
+        t          = Clamp((self.timestamp or t0) - t0, 0, duration),
+        damage     = math.floor((self.resolvedHeal or 0) + 0.5),
+        rawAmount  = self.amount,
+        isCrit     = self.isCrit and true or false,
+        isHeal     = true,
+        targetName = self.targetShortName,
+    }
+end
+
 --------------------------------------------------------------------------------
 -- HoTEvent: Active friendly Heal-over-Time or channeled heal lifecycle
 --------------------------------------------------------------------------------

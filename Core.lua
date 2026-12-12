@@ -1036,7 +1036,23 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
         ns.TimelineBuilder:SetLastSnapshot({
             duration = 18.0,
             grandTotal = previewTotal,
+            healTotal = healTotal,
             damageTracks = dmgTracks,
+            healTracks = {
+                {
+                    name = "Mend Pet", icon = icons.pet, total = 372,
+                    hits = {
+                        { t = 4.0, damage = 186, isCrit = false, isHeal = true, targetName = "Bjork" },
+                        { t = 7.0, damage = 186, isCrit = false, isHeal = true, targetName = "Bjork" },
+                    },
+                },
+                {
+                    name = "Major Healing Potion", icon = 134834, total = 215,
+                    hits = {
+                        { t = 10.5, damage = 215, isCrit = false, isHeal = true },
+                    },
+                },
+            },
             buffTracks = {
                 { name = "Rapid Fire",        icon = icons.rapid, estTotal = 218, intervals = { { start = 0.5, stop = 15.5 } } },
                 { name = "Blessing of Might", icon = icons.might, estTotal = 142, intervals = { { start = 0.0, stop = 18.0 } } },
