@@ -48,6 +48,10 @@ local function GetMissColor()
     return (ns.db and ns.db.colors and ns.db.colors.miss) or ns.DEFAULTS.colors.miss
 end
 
+local function GetHealColor()
+    return (ns.db and ns.db.colors and ns.db.colors.heal) or ns.DEFAULTS.colors.heal
+end
+
 local TimelineTracksView = ns.Class("TimelineTracksView")
 ns.TimelineTracksView = TimelineTracksView
 
@@ -199,6 +203,22 @@ local function OnDotEnter(btn)
         if hit.targetType then
             GameTooltip:AddLine("Target Type: " .. hit.targetType, 0.72, 0.78, 0.84)
         end
+    elseif btn.dotKind == "heal" then
+        local isCrit = (hit.isCrit == true)
+        local critHex = ns.ColorToHex(GetCritColor())
+        local healHex = ns.ColorToHex(GetHealColor())
+        GameTooltip:AddLine(name .. (isCrit and (" " .. critHex .. "(Crit)|r") or (" " .. healHex .. "(Heal)|r")), 1, 1, 1)
+        if hit.isEstimated == true then
+            GameTooltip:AddLine(string.format("Time: ~%.1fs (est. cadence)", hit.t or 0), 0.85, 0.90, 0.95)
+            GameTooltip:AddLine("Avg. Heal / Tick: ~" .. (FormatNumber(hit.damage or 0) or "0"), 0.85, 0.90, 0.95)
+        else
+            GameTooltip:AddLine(string.format("Time: %.2fs", hit.t or 0), 0.85, 0.90, 0.95)
+            local fallback = "~" .. (FormatNumber(hit.damage or 0) or "0")
+            UI.AddSecretSafeDoubleLine(GameTooltip, "Heal Amount:", hit.rawAmount, fallback, 0.85, 0.90, 0.95, 0.45, 0.96, 0.55)
+        end
+        if hit.targetName then
+            GameTooltip:AddLine("Target: " .. hit.targetName, 0.72, 0.78, 0.84)
+        end
     elseif hit.isEstimated == true then
         GameTooltip:AddLine(name, 1, 1, 1)
         GameTooltip:AddLine(string.format("Time: ~%.1fs (est. cadence)", hit.t or 0), 0.85, 0.90, 0.95)
@@ -327,6 +347,14 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
         end
     end
 
+    if #(snapshot.healTracks or {}) > 0 then
+        pushSection("Healing", GetHealColor())
+        for _, ht in ipairs(snapshot.healTracks) do
+            self.builtTracks[#self.builtTracks + 1] = { kind = "heal", y = y, data = ht }
+            y = y - ROW_HEIGHT
+        end
+    end
+
     if #(snapshot.buffTracks or {}) > 0 then
         pushSection("Buffs", BUFF_COLOR)
         for _, bt in ipairs(snapshot.buffTracks) do
@@ -439,6 +467,10 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
                     lr.valFS:SetTextColor(col[1], col[2], col[3], 1)
                     lr.valFS:SetText(FormatNumber(d.total or 0) or "0")
                 end
+            elseif tr.kind == "heal" then
+                local healCol = GetHealColor()
+                lr.valFS:SetTextColor(healCol[1], healCol[2], healCol[3], 1)
+                lr.valFS:SetText(FormatNumber(d.total or 0) or "0")
             elseif tr.kind == "buff" then
                 lr.valFS:SetTextColor(BUFF_COLOR[1], BUFF_COLOR[2], BUFF_COLOR[3], 1)
                 local showEst = ns.db and ns.db.showBuffImpact and d.estTotal and d.estTotal > 0
@@ -515,9 +547,10 @@ function TimelineTracksView:Render(snapshot, viewState, th, geom)
     for _, track in ipairs(self.builtTracks) do
         local centerY = snap(track.y - (ROW_HEIGHT * 0.5))
 
-        if track.kind == "damage" then
+        if track.kind == "damage" or track.kind == "heal" then
             local td = track.data
-            local col = ns.ResolveSchoolColor(td.school, defaultDmgCol)
+            local isHealTrack = (track.kind == "heal")
+            local col = isHealTrack and GetHealColor() or ns.ResolveSchoolColor(td.school, defaultDmgCol)
 
             for _, hit in ipairs(td.hits or {}) do
                 if hit.t >= (viewStart - 0.15) and hit.t <= (viewEnd + 0.15) then
@@ -526,7 +559,7 @@ function TimelineTracksView:Render(snapshot, viewState, th, geom)
                     b:ClearAllPoints()
                     b:SetPoint("CENTER", self.plotContent, "TOPLEFT", x, centerY)
 
-                    b.dotKind        = "damage"
+                    b.dotKind        = isHealTrack and "heal" or "damage"
                     b.trackName      = td.name
                     b.hitData        = hit
                     b.isGroupLimited = isGroupLimited
@@ -546,7 +579,23 @@ function TimelineTracksView:Render(snapshot, viewState, th, geom)
                         b.dot:SetPoint("TOPLEFT", b.halo, "TOPLEFT", borderPx, -borderPx)
                         b.dot:SetPoint("BOTTOMRIGHT", b.halo, "BOTTOMRIGHT", -borderPx, borderPx)
                         b.dot:SetColorTexture(th.plotBg[1], th.plotBg[2], th.plotBg[3], 1)
-                    elseif hit.isEstimated == true then
+                    elseif btn.dotKind == "heal" then
+        local isCrit = (hit.isCrit == true)
+        local critHex = ns.ColorToHex(GetCritColor())
+        local healHex = ns.ColorToHex(GetHealColor())
+        GameTooltip:AddLine(name .. (isCrit and (" " .. critHex .. "(Crit)|r") or (" " .. healHex .. "(Heal)|r")), 1, 1, 1)
+        if hit.isEstimated == true then
+            GameTooltip:AddLine(string.format("Time: ~%.1fs (est. cadence)", hit.t or 0), 0.85, 0.90, 0.95)
+            GameTooltip:AddLine("Avg. Heal / Tick: ~" .. (FormatNumber(hit.damage or 0) or "0"), 0.85, 0.90, 0.95)
+        else
+            GameTooltip:AddLine(string.format("Time: %.2fs", hit.t or 0), 0.85, 0.90, 0.95)
+            local fallback = "~" .. (FormatNumber(hit.damage or 0) or "0")
+            UI.AddSecretSafeDoubleLine(GameTooltip, "Heal Amount:", hit.rawAmount, fallback, 0.85, 0.90, 0.95, 0.45, 0.96, 0.55)
+        end
+        if hit.targetName then
+            GameTooltip:AddLine("Target: " .. hit.targetName, 0.72, 0.78, 0.84)
+        end
+    elseif hit.isEstimated == true then
                         local hitSize = 6
                         b:SetSize(hitSize + 6, hitSize + 6)
                         layoutSymmetricDot(b, hitSize, 0)

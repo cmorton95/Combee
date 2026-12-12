@@ -54,6 +54,10 @@ local function GetMissColor()
     return (ns.db and ns.db.colors and ns.db.colors.miss) or ns.DEFAULTS.colors.miss
 end
 
+local function GetHealColor()
+    return (ns.db and ns.db.colors and ns.db.colors.heal) or ns.DEFAULTS.colors.heal
+end
+
 local function FormatAxisDPS(v)
     if v >= 10000 then
         return string.format("%.1fk", v / 1000.0)
@@ -100,6 +104,7 @@ function TimelineGraphView:Init()
 
     self.snapshot        = nil
     self.actorLabel      = nil
+    self.metricMode      = "DPS"
     self.builtGraph      = nil
 
     -- Pooled rendering & zero-allocation hover state
@@ -202,6 +207,23 @@ function TimelineGraphView:Attach(window)
     self.avgDpsLabelFS:Hide()
 end
 
+function TimelineGraphView:SetMetricMode(mode)
+    local nextMode = (mode == "HPS") and "HPS" or "DPS"
+    if self.metricMode ~= nextMode then
+        self.metricMode = nextMode
+        self.builtGraph = nil
+        self.hasRenderedState = false
+        self:StopHover()
+    end
+end
+
+function TimelineGraphView:GetMetricAccent(th)
+    if self.metricMode == "HPS" then
+        return GetHealColor()
+    end
+    return th.accent
+end
+
 function TimelineGraphView:SetSnapshot(snapshot, actorLabel)
     self.snapshot         = snapshot
     self.actorLabel       = actorLabel
@@ -286,6 +308,8 @@ function TimelineGraphView:PopulateActionTooltip(act)
     local critHex = ns.ColorToHex(GetCritColor())
     local missHex = ns.ColorToHex(GetMissColor())
     local procHex = ns.ColorToHex(GetProcColor())
+    local isHPS = (self.metricMode == "HPS")
+    local rateLbl = isHPS and "HPS" or "DPS"
     local isGroupLimited = (self.snapshot and self.snapshot.limitedHits == true)
     local showBuffEst = (ns.db and ns.db.showBuffImpact == true)
     local cntSuffix = (act.hitCount and act.hitCount > 1) and string.format(" x%d", act.hitCount) or ""
@@ -296,25 +320,26 @@ function TimelineGraphView:PopulateActionTooltip(act)
         local mLabel = act.missType or "Miss"
         GameTooltip:AddLine((act.name or "Attack") .. cntSuffix .. " " .. missHex .. "(" .. mLabel .. ")|r", 1, 1, 1)
         GameTooltip:AddLine(string.format("Time: %.2fs", act.t or 0), 0.85, 0.90, 0.95)
-        GameTooltip:AddLine(string.format("DPS: %.1f   (Running Avg: %.1f)",
-            ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
+        GameTooltip:AddLine(string.format("%s: %.1f   (Running Avg: %.1f)",
+            rateLbl, ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
         GameTooltip:AddLine("Outcome: " .. mLabel .. " (0 damage)", 0.85, 0.90, 0.95)
     elseif act.kind == "proc" then
         GameTooltip:AddLine((act.name or "Proc") .. " " .. procHex .. "(Proc)|r", 1, 1, 1)
         GameTooltip:AddLine(string.format("Triggered at %.2fs", act.t or 0), 0.85, 0.90, 0.95)
-        GameTooltip:AddLine(string.format("DPS: %.1f   (Running Avg: %.1f)",
-            ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
+        GameTooltip:AddLine(string.format("%s: %.1f   (Running Avg: %.1f)",
+            rateLbl, ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
         GameTooltip:AddLine("Total in fight: x" .. tostring(act.count or 1), 0.85, 0.90, 0.95)
     elseif act.kind == "buff" then
         GameTooltip:AddLine((act.name or "Buff") .. " |cffffc74d(Buff Activated)|r", 1, 1, 1)
         GameTooltip:AddLine(string.format("Activated at %.2fs (%.1fs duration)", act.t or 0, act.buffDur or 0), 0.85, 0.90, 0.95)
-        GameTooltip:AddLine(string.format("DPS: %.1f   (Running Avg: %.1f)",
-            ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
+        GameTooltip:AddLine(string.format("%s: %.1f   (Running Avg: %.1f)",
+            rateLbl, ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
         if showBuffEst and act.estTotal and act.estTotal > 0 then
             GameTooltip:AddLine("Est. Fight Contribution: ~" .. (FormatNumber(act.estTotal) or "0"), 0.85, 0.90, 0.95)
         end
     else
-        GameTooltip:AddLine((act.name or "Attack") .. cntSuffix .. (act.isCrit and (" " .. critHex .. "(Crit)|r") or ""), 1, 1, 1)
+        local isHealAct = (act.kind == "heal")
+        GameTooltip:AddLine((act.name or (isHealAct and "Heal" or "Attack")) .. cntSuffix .. (act.isCrit and (" " .. critHex .. "(Crit)|r") or ""), 1, 1, 1)
         if act.isEstimated then
             GameTooltip:AddLine(string.format("Time: ~%.1fs (est. cadence)", act.t or 0), 0.85, 0.90, 0.95)
         elseif isGroupLimited then
@@ -322,18 +347,25 @@ function TimelineGraphView:PopulateActionTooltip(act)
         else
             GameTooltip:AddLine(string.format("Time: %.2fs", act.t or 0), 0.85, 0.90, 0.95)
         end
-        GameTooltip:AddLine(string.format("DPS: %.1f   (Running Avg: %.1f)",
-            ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
+        GameTooltip:AddLine(string.format("%s: %.1f   (Running Avg: %.1f)",
+            rateLbl, ns.RoundTenth(act.dps or 0), ns.RoundTenth(act.cumDPS or 0)), 0.55, 0.92, 0.86)
 
         if act.isEstimated then
-            GameTooltip:AddLine("Avg. Hit / Tick: ~" .. (FormatNumber(act.damage or 0) or "0"), 0.85, 0.90, 0.95)
+            GameTooltip:AddLine((isHealAct and "Avg. Heal / Tick: ~" or "Avg. Hit / Tick: ~") .. (FormatNumber(act.damage or 0) or "0"), 0.85, 0.90, 0.95)
         elseif isGroupLimited then
             GameTooltip:AddLine("Avg. Cast / Tick: ~" .. (FormatNumber(act.damage or 0) or "0"), 0.85, 0.90, 0.95)
         elseif act.hitCount and act.hitCount > 1 then
-            GameTooltip:AddLine("Combined Damage: ~" .. (FormatNumber(act.damage or 0) or "0"), 0.85, 0.90, 0.95)
+            GameTooltip:AddLine((isHealAct and "Combined Healing: ~" or "Combined Damage: ~") .. (FormatNumber(act.damage or 0) or "0"), 0.85, 0.90, 0.95)
         else
             local fallback = "~" .. (FormatNumber(act.damage or 0) or "0")
-            UI.AddSecretSafeDoubleLine(GameTooltip, "Hit Damage:", act.rawAmount, fallback, 0.85, 0.90, 0.95, 1, 0.96, 0.85)
+            if isHealAct then
+                UI.AddSecretSafeDoubleLine(GameTooltip, "Heal Amount:", act.rawAmount, fallback, 0.85, 0.90, 0.95, 0.45, 0.96, 0.55)
+            else
+                UI.AddSecretSafeDoubleLine(GameTooltip, "Hit Damage:", act.rawAmount, fallback, 0.85, 0.90, 0.95, 1, 0.96, 0.85)
+            end
+        end
+        if act.targetName then
+            GameTooltip:AddLine("Target: " .. act.targetName, 0.68, 0.74, 0.80)
         end
     end
 
@@ -505,13 +537,14 @@ function TimelineGraphView:UpdateHover(forceRefresh)
         if GameTooltip then
             GameTooltip:SetOwner(self.hoverAnchor, "ANCHOR_TOP", 0, 6)
             GameTooltip:ClearLines()
-            local title = (self.actorLabel and self.actorLabel ~= "") and (self.actorLabel .. " — DPS") or "DPS Curve"
+            local rateLbl = (self.metricMode == "HPS") and "HPS" or "DPS"
+            local title = (self.actorLabel and self.actorLabel ~= "") and (self.actorLabel .. " — " .. rateLbl) or (rateLbl .. " Curve")
             GameTooltip:AddLine(title, 1, 1, 1)
             GameTooltip:AddLine(string.format("Time: %.2fs", hoverT), 0.85, 0.90, 0.95)
-            GameTooltip:AddLine(string.format("DPS: %.1f   (Running Avg: %.1f)",
-                ns.RoundTenth(dps), ns.RoundTenth(cumDPS)), 0.55, 0.92, 0.86)
+            GameTooltip:AddLine(string.format("%s: %.1f   (Running Avg: %.1f)",
+                rateLbl, ns.RoundTenth(dps), ns.RoundTenth(cumDPS)), 0.55, 0.92, 0.86)
             if gd.avgDPS and gd.avgDPS > 0 then
-                GameTooltip:AddLine(string.format("Fight Average: %.1f DPS", ns.RoundTenth(gd.avgDPS)), 0.72, 0.78, 0.84)
+                GameTooltip:AddLine(string.format("Fight Average: %.1f %s", ns.RoundTenth(gd.avgDPS), rateLbl), 0.72, 0.78, 0.84)
             end
             GameTooltip:Show()
         end
@@ -565,10 +598,11 @@ end
 function TimelineGraphView:Render(snapshot, _, th, geom)
     if not snapshot or not self.graphCanvas then return end
     if not self.builtGraph then
-        self.builtGraph = ns.TimelineBuilder:BuildGraphModel(snapshot)
+        self.builtGraph = ns.TimelineBuilder:BuildGraphModel(snapshot, self.metricMode)
     end
     local gd = self.builtGraph
     if not gd then return end
+    local accentCol = self:GetMetricAccent(th)
 
     local pp         = th.plot
     local dur        = geom.dur
@@ -589,8 +623,9 @@ function TimelineGraphView:Render(snapshot, _, th, geom)
         return GRAPH_PAD_BOTTOM + Clamp((dpsVal or 0) / yMax, 0, 1) * usableH
     end
 
-    -- 1. Left DPS Y-Axis labels & pixel-snapped horizontal gridlines
-    self.yAxisHeaderFS:SetTextColor(th.accent[1], th.accent[2], th.accent[3], 0.95)
+    -- 1. Left DPS/HPS Y-Axis labels & pixel-snapped horizontal gridlines
+    self.yAxisHeaderFS:SetText(self.metricMode == "HPS" and "HPS" or "DPS")
+    self.yAxisHeaderFS:SetTextColor(accentCol[1], accentCol[2], accentCol[3], 0.95)
     local yTicks = gd.yTicks or { 0, yMax }
     local hUsed = 0
     for i = 1, #yTicks do
@@ -691,7 +726,7 @@ function TimelineGraphView:Render(snapshot, _, th, geom)
                         bar:SetPoint("BOTTOMLEFT", self.graphCanvas, "BOTTOMLEFT", 0, GRAPH_PAD_BOTTOM)
                     end
                     bar:SetPoint("TOPRIGHT", self.graphCanvas, "BOTTOMLEFT", xR, topY)
-                    bar:SetColorTexture(th.accent[1], th.accent[2], th.accent[3], fillAlpha)
+                    bar:SetColorTexture(accentCol[1], accentCol[2], accentCol[3], fillAlpha)
                     bar:Show()
 
                     prevBar = bar
@@ -745,7 +780,7 @@ function TimelineGraphView:Render(snapshot, _, th, geom)
                         ln:SetThickness(2.4)
                         self.graphCurveLines[lineUsed] = ln
                     end
-                    ln:SetColorTexture(th.accent[1], th.accent[2], th.accent[3], 0.96)
+                    ln:SetColorTexture(accentCol[1], accentCol[2], accentCol[3], 0.96)
                     ln:SetStartPoint("BOTTOMLEFT", self.graphCanvas, x1, y1)
                     ln:SetEndPoint("BOTTOMLEFT", self.graphCanvas, x2, y2)
                     ln:Show()
