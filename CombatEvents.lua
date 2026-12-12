@@ -889,9 +889,15 @@ function DoTEvent:ScoreInitialMiss(signal, activeTargetKey, now)
     end
     local mask = signal.schoolMask
     if mask and self.school and self.school ~= mask then
-        return nil
+        -- Ranged/melee-delivered magical DoTs (e.g. Serpent Sting, Wyvern Sting, Black Arrow)
+        -- often emit IMMUNE / MISS / DODGE / PARRY with schoolMask=1 (Physical delivery).
+        local act = signal.action
+        local allowPhysDelivery = (mask == 1) and (act == "IMMUNE" or act == "MISS" or act == "DODGE" or act == "PARRY")
+        if not allowPhysDelivery then
+            return nil
+        end
     end
-    local maxWindow = ((self.school or 1) == 1) and 0.35 or math.min(1.35, (self.period or 3.0) * 0.70)
+    local maxWindow = ((self.school or 1) == 1) and 0.45 or math.min(1.80, (self.period or 3.0) * 0.70)
     local age = now - (self.appliedAt or self.timestamp or 0)
     if age >= -0.05 and age <= maxWindow then
         return age
