@@ -967,6 +967,12 @@ end
 --------------------------------------------------------------------------------
 -- Smoothed Gaussian-KDE DPS Curve & Micro-Clustered Action Graph Model
 --------------------------------------------------------------------------------
+local function ApproxNormalCDF(z)
+    if z <= -8 then return 0 end
+    if z >= 8 then return 1 end
+    return 1.0 / (1.0 + math.exp(-1.702 * z))
+end
+
 local function EvaluateSamplesAt(samples, sampleDt, dur, t)
     local n = #samples
     if n == 0 then return 0, 0 end
@@ -1145,10 +1151,15 @@ function TimelineBuilderClass:BuildGraphModel(data, metricMode)
             samples[k + 1] = { t = k * sampleDt, dps = flat, cumDPS = flat }
         end
     else
-        local halfWin = 0.50 -- 1.0s centered rolling window
+        -- Tight Gaussian kernel (~0.82s FWHM): peaks directly on hits/crits without
+        -- the boxcar aliasing ("ghost spikes in gaps / troughs on hits") of a flat 1s window.
+        local sigma = 0.35
+        local padEdge = 0.65 * sigma
+        local cutoff = 3.6 * sigma
+        local invNorm = 1.0 / (2.5066282746 * sigma)
+        local inv2Sig2 = 0.5 / (sigma * sigma)
+
         local leftIdx = 1
-        local rightIdx = 1
-        local winDmg = 0
         local cumIdx = 1
         local cumDmg = 0
         local nImp = #impulses
@@ -1159,23 +1170,23 @@ function TimelineBuilderClass:BuildGraphModel(data, metricMode)
                 cumDmg = cumDmg + impulses[cumIdx].dmg
                 cumIdx = cumIdx + 1
             end
-
-            local winStart = math.max(0, tk - halfWin)
-            local winEnd = math.min(dur, tk + halfWin)
-            while rightIdx <= nImp and impulses[rightIdx].t <= (winEnd + 0.0001) do
-                winDmg = winDmg + impulses[rightIdx].dmg
-                rightIdx = rightIdx + 1
-            end
-            while leftIdx < rightIdx and impulses[leftIdx].t < (winStart - 0.0001) do
-                winDmg = winDmg - impulses[leftIdx].dmg
+            while leftIdx <= nImp and impulses[leftIdx].t < (tk - cutoff) do
                 leftIdx = leftIdx + 1
             end
 
-            local winLen = math.max(0.50, winEnd - winStart)
+            local sumK = 0
+            for j = leftIdx, nImp do
+                local imp = impulses[j]
+                local d = tk - imp.t
+                if d < -cutoff then break end
+                sumK = sumK + imp.dmg * invNorm * math.exp(-(d * d) * inv2Sig2)
+            end
+
+            local mass = ApproxNormalCDF((dur + padEdge - tk) / sigma) - ApproxNormalCDF((-padEdge - tk) / sigma)
             local denomT = math.max(0.50, tk)
             samples[k + 1] = {
                 t      = tk,
-                dps    = math.max(0, winDmg) / winLen,
+                dps    = sumK / math.max(0.50, mass),
                 cumDPS = (tk > 0.05 or cumDmg > 0) and (cumDmg / denomT) or 0,
             }
         end
