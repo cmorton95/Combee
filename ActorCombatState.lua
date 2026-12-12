@@ -236,7 +236,7 @@ end
 local SWING_TYPE_MAIN_HAND = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.MainHand) or 0
 local SWING_TYPE_OFF_HAND  = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.OffHand) or 1
 local SWING_TYPE_RANGED    = (Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.Ranged) or 2
-local NATIVE_SWING_TTL     = 0.30
+local NATIVE_SWING_TTL     = 0.55
 
 local function SupportsNativePlayerSwing()
     if Enum and Enum.PlayerSwingType ~= nil then

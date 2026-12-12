@@ -1087,6 +1087,9 @@ function DoTEvent:ScoreDueTick(schoolMask, activeTargetName, now, signalUnit, si
         while self.nextTickAt and (now - self.nextTickAt) > (period * 0.65) do
             self.nextTickAt = self.nextTickAt + period
         end
+        if (not self.phaseLocked) and self.nextTickAt and now < (self.nextTickAt - 0.20) then
+            return nil
+        end
         score = math.abs(now - (self.nextTickAt or now))
         if self.phaseLocked then
             maxTol = math.min(0.65, math.max(0.45, period * 0.35))
