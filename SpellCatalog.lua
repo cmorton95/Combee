@@ -574,6 +574,71 @@ local PASSIVE_DAMAGE_SPELLS = {
     ["Fire Nova Totem"]               = true,
 }
 
+local HEAL_SPELL_META = {
+    -- Priest
+    ["Lesser Heal"]           = { school = 2 },
+    ["Heal"]                  = { school = 2 },
+    ["Greater Heal"]          = { school = 2 },
+    ["Flash Heal"]            = { school = 2 },
+    ["Binding Heal"]          = { school = 2, isAoE = true },
+    ["Desperate Prayer"]      = { school = 2, isSelfOnly = true },
+    ["Prayer of Healing"]     = { school = 2, isAoE = true },
+    ["Circle of Healing"]     = { school = 2, isAoE = true },
+    ["Holy Nova"]             = { school = 2, isAoE = true },
+    ["Prayer of Mending"]     = { school = 2, isAoE = true },
+    ["Renew"]                 = { school = 2, isHoT = true, period = 3.0, duration = 16 },
+    ["Penance"]               = { school = 2, isHoT = true, isChannel = true, period = 1.0, duration = 2.5 },
+    ["Vampiric Embrace"]      = { school = 32, isSelfLeech = true },
+    -- Druid
+    ["Healing Touch"]         = { school = 8 },
+    ["Nourish"]               = { school = 8 },
+    ["Swiftmend"]             = { school = 8 },
+    ["Rejuvenation"]          = { school = 8, isHoT = true, period = 3.0, duration = 14 },
+    ["Regrowth"]              = { school = 8, isHoT = true, hasDirectHit = true, period = 3.0, duration = 22 },
+    ["Lifebloom"]             = { school = 8, isHoT = true, period = 1.0, duration = 8 },
+    ["Wild Growth"]           = { school = 8, isHoT = true, isAoE = true, period = 1.0, duration = 8 },
+    ["Tranquility"]           = { school = 8, isHoT = true, isChannel = true, isAoE = true, period = 2.0, duration = 10.5 },
+    ["Frenzied Regeneration"] = { school = 1, isHoT = true, isSelfOnly = true, period = 1.0, duration = 11 },
+    -- Paladin
+    ["Holy Light"]            = { school = 2 },
+    ["Flash of Light"]        = { school = 2 },
+    ["Holy Shock"]            = { school = 2 },
+    ["Lay on Hands"]          = { school = 2 },
+    ["Beacon of Light"]       = { school = 2, isAoE = true },
+    -- Shaman
+    ["Healing Wave"]          = { school = 8 },
+    ["Lesser Healing Wave"]   = { school = 8 },
+    ["Chain Heal"]            = { school = 8, isAoE = true },
+    ["Riptide"]               = { school = 8, isHoT = true, hasDirectHit = true, period = 3.0, duration = 16 },
+    ["Earth Shield"]          = { school = 8, isHoT = true, period = 3.5, duration = 60 },
+    ["Healing Stream Totem"]  = { school = 8, isHoT = true, isAoE = true, period = 2.0, duration = 62 },
+    ["Earthliving"]           = { school = 8, isHoT = true, period = 3.0, duration = 13 },
+    -- Hunter / Warlock
+    ["Mend Pet"]              = { school = 8, isHoT = true, isPetTarget = true, period = 3.0, duration = 16 },
+    ["Health Funnel"]         = { school = 32, isHoT = true, isChannel = true, isPetTarget = true, period = 1.0, duration = 10.5 },
+    ["Drain Life"]            = { school = 32, isSelfLeech = true },
+    ["Siphon Life"]           = { school = 32, isSelfLeech = true },
+    ["Devouring Plague"]      = { school = 32, isSelfLeech = true },
+    -- General / Racials / Consumables
+    ["First Aid"]             = { school = 1, isHoT = true, isChannel = true, period = 1.0, duration = 8.5 },
+    ["Gift of the Naaru"]     = { school = 2, isHoT = true, period = 3.0, duration = 16 },
+    ["Cannibalize"]           = { school = 32, isHoT = true, isChannel = true, isSelfOnly = true, period = 2.0, duration = 10.5 },
+    ["Blood Craze"]           = { school = 1, isHoT = true, isSelfOnly = true, period = 2.0, duration = 7 },
+    ["Enraged Regeneration"]  = { school = 1, isHoT = true, isSelfOnly = true, period = 1.0, duration = 11 },
+    ["Healthstone"]           = { school = 1, isSelfOnly = true },
+    ["Whipper Root Tuber"]    = { school = 1, isSelfOnly = true },
+}
+SpellCatalogClass.HEAL_SPELL_META = HEAL_SPELL_META
+
+local HEAL_NAME_PATTERNS = {
+    { "Bandage",             { school = 1, isHoT = true, isChannel = true, period = 1.0, duration = 8.5 } },
+    { "Healing Potion",      { school = 1, isSelfOnly = true } },
+    { "Rejuvenation Potion", { school = 1, isSelfOnly = true } },
+    { "Healthstone",         { school = 1, isSelfOnly = true } },
+    { "Healing Stream",      { school = 8, isHoT = true, isAoE = true, period = 2.0, duration = 62 } },
+    { "Mend Pet",            { school = 8, isHoT = true, isPetTarget = true, period = 3.0, duration = 16 } },
+}
+
 local NON_DAMAGING_SPELLS = {
     ["Flash of Light"] = true, ["Holy Light"] = true, ["Lay on Hands"] = true,
     ["Cleanse"] = true, ["Purify"] = true, ["Divine Shield"] = true, ["Divine Protection"] = true,
@@ -644,6 +709,22 @@ function SpellCatalogClass:IsAoEDirectSpell(spellName)
     if not spellName then return false end
     local clean = CleanSpellName(spellName) or spellName
     return AOE_DIRECT_SPELLS[spellName] == true or AOE_DIRECT_SPELLS[clean] == true
+end
+
+function SpellCatalogClass:ClassifyHeal(spellName, _)
+    if not spellName then return false, nil end
+    local clean = CleanSpellName(spellName) or spellName
+    local meta = HEAL_SPELL_META[spellName] or HEAL_SPELL_META[clean]
+    if meta then
+        return true, meta
+    end
+    for i = 1, #HEAL_NAME_PATTERNS do
+        local pat = HEAL_NAME_PATTERNS[i]
+        if spellName:find(pat[1], 1, true) then
+            return true, pat[2]
+        end
+    end
+    return false, nil
 end
 
 function SpellCatalogClass:GetDotMeta(spellName)

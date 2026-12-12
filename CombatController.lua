@@ -2090,6 +2090,8 @@ ns.RegisterService({
         "DoTEvent",
         "DamageEvent",
         "DoTTickEvent",
+        "HealEvent",
+        "HoTEvent",
         "MissEvent",
         "AuraEvent",
         "ProcEvent",

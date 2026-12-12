@@ -443,6 +443,9 @@ function CastEvent:Init(spec)
     self.isRangedAuto     = (spec.isRangedAuto == true)
     self.isNextMelee      = (spec.isNextMelee == true)
     self.sawZeroTrigger   = false
+    self.isHeal           = (spec.isHeal == true)
+    self.isPetTarget      = (spec.isPetTarget == true)
+    self.isSelfOnly       = (spec.isSelfOnly == true)
     self.isChannel        = (spec.isChannel == true)
     self.channelStopAt    = ns.SafeNumber(spec.channelStopAt)
     self.isAoE            = (spec.isAoE == true)
@@ -454,7 +457,9 @@ function CastEvent:Init(spec)
     self.impactConsumed   = false
 
     local window = 3.2
-    if self.isNextMelee then
+    if self.isHeal then
+        window = self.isAoE and 1.25 or 0.90
+    elseif self.isNextMelee then
         window = 0.35
     elseif self.isPet then
         window = 0.20
@@ -463,6 +468,15 @@ function CastEvent:Init(spec)
 end
 
 function CastEvent:OnRecorded(ledger)
+    if self.isHeal and self.expectsDirectHit then
+        local q = ledger.pendingHealCasts
+        ledger:PrunePendingHealCasts(self.timestamp)
+        q[#q + 1] = self
+        if #q > (MAX_PENDING_CASTS + 2) then
+            table.remove(q, 1)
+        end
+        return
+    end
     if self.expectsDirectHit then
         local q = ledger.pendingCasts[self.actorKey]
         if not q then
@@ -579,6 +593,74 @@ function CastEvent:EvaluateNextMeleeSignal(signal, actorState)
         end
     end
     return "MATCHED", self:SpawnImpactEvent(signal, "next_melee")
+end
+
+function CastEvent:MatchesHealSignal(signal)
+    local now = signal.timestamp
+    if not self.isHeal or not self:IsPendingImpact(now) then
+        return false
+    end
+    if self.isAoE and self.hitUnits and signal.unitTarget and self.hitUnits[signal.unitTarget] then
+        return false
+    end
+    if self.isSelfOnly and signal.unitTarget ~= "player" then
+        return false
+    end
+    if self.isPetTarget and signal.unitTarget ~= "pet" then
+        return false
+    end
+    if (not self.isAoE) and (not self.isPetTarget) and self.targetName and signal.targetName then
+        local wantShort = ns.ShortPlayerName(self.targetName) or self.targetName
+        local gotShort = ns.ShortPlayerName(signal.targetName) or signal.targetName
+        if wantShort ~= gotShort then
+            return false
+        end
+    end
+    local mask = signal.schoolMask
+    if mask and mask > 0 and self.school and self.school ~= mask then
+        return false
+    end
+    return true
+end
+
+function CastEvent:SpawnHealEvent(signal, viaOverride)
+    if self.isAoE then
+        self.hitUnits = self.hitUnits or {}
+        local uKey = signal.unitTarget or signal.targetKey or "_heal"
+        self.hitUnits[uKey] = true
+        self.hitCount = (self.hitCount or 0) + 1
+        if not self.firstHitAt then
+            self.firstHitAt = signal.timestamp
+            self.expiresAt = math.min(self.expiresAt, signal.timestamp + 0.35)
+        end
+        if self.hitCount >= 20 then
+            self.impactConsumed = true
+        end
+    else
+        self.impactConsumed = true
+    end
+    local clean = CleanSpellName(self.spellName) or self.spellName or "Heal"
+    return ns.HealEvent:New({
+        timestamp     = signal.timestamp,
+        actorKey      = self.actorKey,
+        actorUnit     = self.actorUnit,
+        ownerUnit     = self.ownerUnit,
+        actorGUID     = self.actorGUID,
+        actorName     = self.actorName,
+        isLocalPlayer = true,
+        targetUnit    = signal.unitTarget,
+        targetName    = signal.targetName,
+        targetKey     = signal.targetKey,
+        spellID       = self.spellID,
+        spellName     = clean,
+        icon          = self.icon,
+        school        = signal.schoolMask or self.school or 2,
+        amount        = signal.amount,
+        isCrit        = signal.isCrit,
+        isPeriodic    = false,
+        causeEventID  = self.id,
+        via           = viaOverride or (self.isAoE and "aoe_heal" or "heal_cast"),
+    })
 end
 
 function CastEvent:MatchesDirectSignal(signal, actorState, strictSchoolOnly)
@@ -951,6 +1033,162 @@ function DoTEvent:SpawnTickEvent(signal, now, viaOverride)
         school         = signal.schoolMask or self.school or 1,
         amount         = signal.amount,
         isCrit         = signal.isCrit,
+        auraInstanceID = self.auraInstanceID,
+        causeEventID   = self.id,
+        via            = via,
+    })
+end
+
+--------------------------------------------------------------------------------
+-- HealEvent: Attributed player healing (direct, AoE, HoT tick, self-heal, pet heal)
+--------------------------------------------------------------------------------
+local HealEvent = CombatEvent:Subclass("HealEvent")
+HealEvent.kind = "HEAL"
+ns.HealEvent = HealEvent
+
+function HealEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    self.amount          = spec.amount -- may be a Forever 16001 secret value; keep opaque!
+    self.isSecretAmount  = ns.IsSecret(spec.amount)
+    self.isCrit          = (spec.isCrit == true)
+    self.isPeriodic      = (spec.isPeriodic == true)
+    self.isSelf          = (self.targetUnit == "player")
+    self.targetShortName = self.targetName and (ns.ShortPlayerName(self.targetName) or self.targetName) or nil
+end
+
+function HealEvent:IsPeriodic()
+    return self.isPeriodic == true
+end
+
+function HealEvent:DescribeFeed()
+    if not self:BelongsToLocalPlayer() then return nil end
+    return {
+        feed        = "HEAL",
+        amount      = self.amount,
+        isCrit      = self.isCrit,
+        spellName   = self.spellName,
+        icon        = self.icon,
+        targetLabel = (not self.isSelf) and self.targetShortName or nil,
+        isPeriodic  = self.isPeriodic,
+    }
+end
+
+--------------------------------------------------------------------------------
+-- HoTEvent: Active friendly Heal-over-Time or channeled heal lifecycle
+--------------------------------------------------------------------------------
+local HoTEvent = DoTEvent:Subclass("HoTEvent")
+HoTEvent.kind = "HOT"
+ns.HoTEvent = HoTEvent
+
+function HoTEvent:Init(spec)
+    DoTEvent.Init(self, spec)
+    local meta = spec.meta or {}
+    self.isPetTarget = (spec.isPetTarget == true) or (meta.isPetTarget == true)
+    self.isSelfOnly  = (spec.isSelfOnly == true) or (meta.isSelfOnly == true)
+end
+
+function HoTEvent:OnRecorded(ledger)
+    if self.isChannel then
+        local prev = ledger.activeHealChannel
+        if prev and prev.StopChannel then
+            prev:StopChannel(self.timestamp)
+        end
+        ledger.activeHealChannel = self
+    elseif self.spellName then
+        local byTarget = ledger.activeHots[self.spellName]
+        if not byTarget then
+            byTarget = {}
+            ledger.activeHots[self.spellName] = byTarget
+        end
+        byTarget[self.targetKey] = self
+    end
+    if self.auraInstanceID and self.targetUnit then
+        ledger:IndexAura(self.targetUnit, self.auraInstanceID, self)
+    end
+end
+
+function HoTEvent:OnAuraRemoved(ledger, _, _, now)
+    self:Stop(now, true)
+    local byTarget = self.spellName and ledger.activeHots[self.spellName]
+    if byTarget and byTarget[self.targetKey] == self then
+        byTarget[self.targetKey] = nil
+    end
+    return self
+end
+
+function HoTEvent:ScoreDueHeal(signal, now)
+    if not self:IsAlive(now) then
+        return nil
+    end
+    local mask = signal.schoolMask
+    if mask and mask > 0 and self.school and self.school ~= mask then
+        return nil
+    end
+    if self.isSelfOnly and signal.unitTarget ~= "player" then
+        return nil
+    end
+    if self.isPetTarget and signal.unitTarget ~= "pet" then
+        return nil
+    end
+    if self.isAoE and self.lastPulseAt then
+        local waveAge = now - self.lastPulseAt
+        if waveAge >= 0 and waveAge <= 0.45 then
+            if self.pulseHitUnits and signal.unitTarget and self.pulseHitUnits[signal.unitTarget] then
+                return nil
+            end
+            return waveAge * 0.5
+        end
+    end
+    if (not self.isAoE) and (not self.isPetTarget) and signal.unitTarget and self.targetUnit then
+        if self.targetUnit ~= signal.unitTarget then
+            local wantShort = self.targetName and (ns.ShortPlayerName(self.targetName) or self.targetName) or nil
+            local gotShort = signal.targetName and (ns.ShortPlayerName(signal.targetName) or signal.targetName) or nil
+            if not (wantShort and gotShort and wantShort == gotShort) then
+                return nil
+            end
+        end
+    end
+    if self.isChannel then
+        local chanPeriod = math.max(0.25, self.period or 1.0)
+        local err = math.abs(now - (self.nextTickAt or now))
+        local chanTol = self.phaseLocked and math.max(0.55, chanPeriod * 0.55) or (chanPeriod + 0.50)
+        if err <= chanTol then return err end
+        return nil
+    end
+    local period = math.max(0.25, self.period or 3.0)
+    while self.nextTickAt and (now - self.nextTickAt) > (period * 0.65) do
+        self.nextTickAt = self.nextTickAt + period
+    end
+    local err = math.abs(now - (self.nextTickAt or now))
+    local maxTol = self.phaseLocked and math.min(0.75, math.max(0.45, period * 0.35))
+        or math.min(1.10, math.max(0.65, period * 0.48))
+    if err <= maxTol then
+        return err
+    end
+    return nil
+end
+
+function HoTEvent:SpawnTickEvent(signal, now, viaOverride)
+    self:AdvanceTickPhase(now, signal.unitTarget)
+    local via = viaOverride or (self.isChannel and "heal_channel" or "hot_tick")
+    return HealEvent:New({
+        timestamp      = now,
+        actorKey       = self.actorKey,
+        actorUnit      = self.actorUnit,
+        ownerUnit      = self.ownerUnit,
+        actorGUID      = self.actorGUID,
+        actorName      = self.actorName,
+        isLocalPlayer  = true,
+        targetUnit     = signal.unitTarget,
+        targetName     = signal.targetName or self.targetName,
+        targetKey      = signal.targetKey or self.targetKey,
+        spellID        = self.spellID,
+        spellName      = self.spellName,
+        icon           = self.icon,
+        school         = signal.schoolMask or self.school or 2,
+        amount         = signal.amount,
+        isCrit         = signal.isCrit,
+        isPeriodic     = true,
         auraInstanceID = self.auraInstanceID,
         causeEventID   = self.id,
         via            = via,
