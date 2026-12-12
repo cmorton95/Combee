@@ -307,7 +307,17 @@ end
 --------------------------------------------------------------------------------
 -- Group Actor Roster Management
 --------------------------------------------------------------------------------
+function CombatControllerClass:SyncPartyHealRegistration()
+    local pf = self.frames.partyHeal
+    if not pf then return end
+    pf:UnregisterAllEvents()
+    if self.eventsRegistered and IsGrouped() and ns.db and ns.db.showHealing ~= false and ns.IsFeatureActive("feeds") then
+        SafeRegister(pf, "UNIT_COMBAT")
+    end
+end
+
 function CombatControllerClass:SyncGroupEventRegistration()
+    self:SyncPartyHealRegistration()
     local gf = self.frames.group
     if not gf then return end
     gf:UnregisterAllEvents()
@@ -485,6 +495,70 @@ function CombatControllerClass:AttributeSignalToEvent(signal)
     ctx.isGrouped = IsGrouped()
     ctx.inCombat = self.inCombat
     return self.attribution:Resolve(signal, ctx)
+end
+
+function CombatControllerClass:ResolveFriendlyUnitByName(targetName)
+    if not targetName then return nil end
+    local wantShort = ns.ShortPlayerName(targetName) or targetName
+    local myName = ns.SafeUnitName("player")
+    if myName and (ns.ShortPlayerName(myName) or myName) == wantShort then
+        return "player"
+    end
+    local petName = ns.SafeUnitName("pet")
+    if petName and (ns.ShortPlayerName(petName) or petName) == wantShort then
+        return "pet"
+    end
+    for i = 1, 4 do
+        local pu = "party" .. i
+        local pn = ns.SafeUnitName(pu)
+        if pn and (ns.ShortPlayerName(pn) or pn) == wantShort then
+            return pu
+        end
+        local ppu = "partypet" .. i
+        local ppn = ns.SafeUnitName(ppu)
+        if ppn and (ns.ShortPlayerName(ppn) or ppn) == wantShort then
+            return ppu
+        end
+    end
+    return nil
+end
+
+function CombatControllerClass:HandleFriendlyHealCombat(unitTarget, action, descriptor, amount, schoolMask)
+    if not ns.db or ns.db.showHealing == false or not ns.IsFeatureActive("feeds") then return end
+    local act = ns.SafeString(action)
+    if act ~= "HEAL" then return end
+    local unit = ns.SafeString(unitTarget)
+    if not unit then return end
+    local isValid = (unit == "player" or unit == "pet" or unit:find("^party") ~= nil or unit:find("^raid") ~= nil)
+    if not isValid then return end
+    if unit:find("^raid") then
+        if IsSameUnitSafe(unit, "player") or IsSameUnitSafe(unit, "pet") then
+            return
+        end
+    end
+
+    local targetName = ns.SafeUnitName(unit)
+    local signal = CombatSignal:New({
+        timestamp  = GetTime(),
+        unitTarget = unit,
+        targetName = targetName,
+        action     = "HEAL",
+        descriptor = descriptor,
+        amount     = amount,
+        schoolMask = schoolMask,
+    })
+
+    local ctx = self.attribCtx
+    ctx.isGrouped = IsGrouped()
+    ctx.inCombat = self.inCombat
+    local ev = self.attribution:ResolveHeal(signal, ctx)
+    if not ev then return end
+
+    if ns.IsDebug() then
+        ns.Debug("UNIT_COMBAT HEAL u=%s target=%s src=%s via=%s crit=%s",
+            unit, tostring(targetName), tostring(ev.spellName), tostring(ev.via), tostring(signal.isCrit))
+    end
+    self:DispatchEvent(ev)
 end
 
 function CombatControllerClass:HandleUnitCombat(unitTarget, action, descriptor, amount, schoolMask)
@@ -713,6 +787,34 @@ function CombatControllerClass:HandleActorChannelStart(actor, rawSpellID, now)
         end
         if not name then return end
 
+        local isHeal, healMeta = SpellCatalog:ClassifyHeal(name, sid)
+        if isHeal and healMeta and (healMeta.isChannel or healMeta.isHoT) then
+            local hTargetName = healMeta.isSelfOnly and ns.SafeUnitName("player")
+                or (healMeta.isPetTarget and ns.SafeUnitName("pet"))
+                or actor.lastSentTargetName
+                or ns.SafeUnitName("player")
+            local hTargetUnit = healMeta.isSelfOnly and "player"
+                or (healMeta.isPetTarget and "pet")
+                or self:ResolveFriendlyUnitByName(hTargetName)
+                or "player"
+            local hDur = (healMeta.duration or 8.5)
+            self.ledger:RecordOrRefreshHoT({
+                timestamp  = now,
+                targetUnit = hTargetUnit,
+                targetName = hTargetName,
+                spellID    = sid,
+                spellName  = CleanSpellName(name),
+                icon       = icon,
+                school     = healMeta.school or 2,
+                meta       = healMeta,
+                isChannel  = true,
+                expiresAt  = endTime or (now + hDur),
+            })
+            if SpellCatalog:IsNonDamaging(name) then
+                return
+            end
+        end
+
         local meta = SpellCatalog:GetDotMeta(name)
         local school = (meta and meta.school) or SpellCatalog:GetKnownSchool(name)
         local period = (meta and meta.period) or 1.0
@@ -855,6 +957,55 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
 
     if SpellCatalog.IGNORED_PROC_CASTS[name] then return end
     if actor:UpdateStandingBuffFromCast(name, icon, self.ledger, now) then return end
+
+    local isHeal, healMeta = SpellCatalog:ClassifyHeal(name, sid)
+    if isHeal and healMeta and (not healMeta.isSelfLeech) then
+        local cleanHeal = CleanSpellName(name) or name
+        local hTargetName = healMeta.isSelfOnly and ns.SafeUnitName("player")
+            or (healMeta.isPetTarget and ns.SafeUnitName("pet"))
+            or actor.lastSentTargetName
+            or ((not ns.IsUnitHostile("target")) and ns.SafeUnitName("target"))
+            or ns.SafeUnitName("player")
+        local hTargetUnit = healMeta.isSelfOnly and "player"
+            or (healMeta.isPetTarget and "pet")
+            or self:ResolveFriendlyUnitByName(hTargetName)
+            or "player"
+        if (not healMeta.isHoT) or healMeta.hasDirectHit then
+            self.ledger:Record(CastEvent:New({
+                timestamp        = now,
+                actorKey         = "player",
+                actorUnit        = "player",
+                spellID          = sid,
+                spellName        = cleanHeal,
+                icon             = icon,
+                school           = healMeta.school or 2,
+                targetUnit       = hTargetUnit,
+                targetName       = hTargetName,
+                isManual         = manual,
+                castDuration     = castDur,
+                isHeal           = true,
+                isAoE            = (healMeta.isAoE == true),
+                isPetTarget      = (healMeta.isPetTarget == true),
+                isSelfOnly       = (healMeta.isSelfOnly == true),
+                expectsDirectHit = true,
+            }))
+        end
+        if healMeta.isHoT and (not healMeta.isChannel) then
+            self.ledger:RecordOrRefreshHoT({
+                timestamp  = now,
+                targetUnit = hTargetUnit,
+                targetName = hTargetName,
+                spellID    = sid,
+                spellName  = cleanHeal,
+                icon       = icon,
+                school     = healMeta.school or 2,
+                meta       = healMeta,
+            })
+        end
+        if SpellCatalog:IsNonDamaging(name) then
+            return
+        end
+    end
 
     self:TryActivateSelfBuffFromCast(actor, sid, name, icon, now)
 
@@ -1812,6 +1963,7 @@ function CombatControllerClass:RegisterEvents()
     if self.frames.pet then
         SafeRegisterUnit(self.frames.pet, "UNIT_SPELLCAST_SUCCEEDED", "pet")
         SafeRegisterUnit(self.frames.pet, "UNIT_ATTACK_SPEED", "pet")
+        SafeRegisterUnit(self.frames.pet, "UNIT_COMBAT", "pet")
         SafeRegisterUnit(self.frames.pet, "UNIT_PET", "player")
     end
     if self.frames.playerCombat then
@@ -2012,6 +2164,7 @@ function CombatControllerClass:InitFrames()
     self.frames.playerCombat = CreateFrame("Frame")
     self.frames.targetAura = CreateFrame("Frame")
     self.frames.group = CreateFrame("Frame")
+    self.frames.partyHeal = CreateFrame("Frame")
 
     self.frames.softEnemy:SetScript("OnEvent", function(_, _, unit, a2, a3, a4, a5)
         if ns.SafeString(unit) == "softenemy" then
@@ -2019,21 +2172,27 @@ function CombatControllerClass:InitFrames()
         end
     end)
 
-    self.frames.pet:SetScript("OnEvent", function(_, event, unit, _, spellID)
+    self.frames.pet:SetScript("OnEvent", function(_, event, unit, a2, a3, a4, a5)
         if event == "UNIT_ATTACK_SPEED" then
             if ns.SafeString(unit) == "pet" then
                 ctrl.playerState:RefreshPetAttackSpeed()
             end
         elseif event == "UNIT_PET" then
             ctrl.playerState:RefreshPetAttackSpeed()
+        elseif event == "UNIT_COMBAT" and ns.SafeString(unit) == "pet" then
+            ctrl:HandleFriendlyHealCombat(unit, a2, a3, a4, a5)
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" and ns.SafeString(unit) == "pet" then
-            ctrl:HandleUnitCastLifecycle(event, unit, spellID)
+            ctrl:HandleUnitCastLifecycle(event, unit, a3)
         end
     end)
 
-    self.frames.playerCombat:SetScript("OnEvent", function(_, _, unit, act, desc)
+    self.frames.playerCombat:SetScript("OnEvent", function(_, _, unit, act, desc, amt, school)
         if ns.SafeString(unit) ~= "player" then return end
         local a = ns.SafeString(act)
+        if a == "HEAL" then
+            ctrl:HandleFriendlyHealCombat(unit, act, desc, amt, school)
+            return
+        end
         local d = ns.SafeString(desc)
         local now = GetTime()
         if a == "WOUND" or a == "ABSORB" then
@@ -2044,6 +2203,13 @@ function CombatControllerClass:InitFrames()
         elseif a == "BLOCK" then
             ctrl.playerState.lastHitTakenTime = now
             ctrl.playerState.lastBlockTime = now
+        end
+    end)
+
+    self.frames.partyHeal:SetScript("OnEvent", function(_, _, unit, act, desc, amt, school)
+        local u = ns.SafeString(unit)
+        if u and (u:find("^party") or u:find("^raid")) then
+            ctrl:HandleFriendlyHealCombat(u, act, desc, amt, school)
         end
     end)
 
