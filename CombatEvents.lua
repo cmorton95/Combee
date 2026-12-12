@@ -44,6 +44,15 @@ function CombatSignal:Init(spec)
         nonSecretAmt = ns.SafeNumber(spec.amount)
     end
 
+    local missLabel = act and SpellCatalog.MISS_LABELS[act] or nil
+    local isMiss = (missLabel ~= nil)
+    local schoolMask = ns.SafeNumber(spec.schoolMask)
+    if isMiss and schoolMask == 0 then
+        -- WoW often sends schoolMask=0 on MISS/DODGE/PARRY; treat as unspecified so
+        -- NextMeleeSource & PendingCastSource match instead of falling through to PetSwingSource.
+        schoolMask = nil
+    end
+
     self.timestamp       = spec.timestamp or GetTime()
     self.unitTarget      = ns.SafeString(spec.unitTarget)
     self.isOffTarget     = (spec.isOffTarget == true)
@@ -55,10 +64,10 @@ function CombatSignal:Init(spec)
     self.amount          = spec.amount -- may be a Forever 16001 secret value; keep opaque!
     self.isSecretAmount  = isSecretAmt
     self.nonSecretAmount = nonSecretAmt
-    self.schoolMask      = ns.SafeNumber(spec.schoolMask)
+    self.schoolMask      = schoolMask
     self.isCrit          = (desc == "CRITICAL")
-    self.missLabel       = act and SpellCatalog.MISS_LABELS[act] or nil
-    self.isMiss          = (self.missLabel ~= nil)
+    self.missLabel       = missLabel
+    self.isMiss          = isMiss
 end
 
 -- Forever 16001 guardrail: Next-melee abilities (Raptor Strike, Heroic Strike, Cleave, Maul)
