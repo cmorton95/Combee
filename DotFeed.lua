@@ -69,6 +69,7 @@ function DotFeedClass:ResetRowFields(row)
     row.color              = nil
     row.accumulated        = 0
     row.ticks              = 0
+    row.manaSpent          = 0
     row.isFinalized        = false
     row.showTickMultiplier = false
     row.pulseElapsed       = 1
@@ -114,8 +115,19 @@ function DotFeedClass:LayoutRow(row)
     end
 
     local iconSize = math.max(12, math.floor(baseSize * 0.95 + 0.5))
-    local showText = (sourceStyle == "TEXT") and row.dotName and row.dotName ~= ""
+    local showName = (sourceStyle == "TEXT") and row.dotName and row.dotName ~= ""
     local showIcon = (sourceStyle == "ICON") and not ns.IsSecret(row.dotIcon) and row.dotIcon ~= nil
+
+    local labelText = showName and row.dotName or nil
+    if db.dotShowManaCost == true and row.manaSpent and row.manaSpent > 0 then
+        local manaTag = "|cff7fc8ff(-" .. (FormatNumber(row.manaSpent) or tostring(row.manaSpent)) .. " MP)|r"
+        if labelText and labelText ~= "" then
+            labelText = labelText .. " " .. manaTag
+        else
+            labelText = manaTag
+        end
+    end
+    local showText = (labelText ~= nil and labelText ~= "")
 
     if showIcon then
         row.icon:SetTexture(row.dotIcon)
@@ -126,7 +138,7 @@ function DotFeedClass:LayoutRow(row)
     end
 
     if showText then
-        row.labelFS:SetText(row.dotName)
+        row.labelFS:SetText(labelText)
         row.labelFS:Show()
     else
         row.labelFS:SetText("")
@@ -400,7 +412,7 @@ function DotFeedClass:OnCombatEnd()
     end
 end
 
-function DotFeedClass:RecordTick(key, name, icon, tickAmount, schoolMask, forceTickCounter)
+function DotFeedClass:RecordTick(key, name, icon, tickAmount, schoolMask, forceTickCounter, manaCost)
     if not self.container or not ns.db or not ns.db.showDotFeed or not ns.IsFeatureActive("feeds") then return end
     local safeKey = ns.SafeString(key)
     if not safeKey or (not ns.IsSecret(tickAmount) and tickAmount == nil) then return end
@@ -417,7 +429,13 @@ function DotFeedClass:RecordTick(key, name, icon, tickAmount, schoolMask, forceT
     if row.isFinalized then
         row.accumulated = 0
         row.ticks = 0
+        row.manaSpent = 0
         row.isFinalized = false
+    end
+
+    local mc = ns.SafeNumber(manaCost)
+    if mc and mc > 0 then
+        row.manaSpent = (row.manaSpent or 0) + mc
     end
 
     row.ticks = (row.ticks or 0) + 1
@@ -445,7 +463,7 @@ function DotFeedClass:RecordTick(key, name, icon, tickAmount, schoolMask, forceT
     self:EnsureUpdating()
 end
 
-function DotFeedClass:FinalizeTotal(key, name, icon, exactTotal, schoolMask)
+function DotFeedClass:FinalizeTotal(key, name, icon, exactTotal, schoolMask, totalManaSpent)
     if not self.container or not ns.db or not ns.db.showDotFeed or not ns.IsFeatureActive("feeds") then return end
     local safeKey = ns.SafeString(key)
     local num = ns.SafeNumber(exactTotal)
@@ -455,6 +473,10 @@ function DotFeedClass:FinalizeTotal(key, name, icon, exactTotal, schoolMask)
     row.isFinalized = true
     row.showTickMultiplier = false
     row.accumulated = num
+    local mc = ns.SafeNumber(totalManaSpent)
+    if mc and mc > 0 then
+        row.manaSpent = mc
+    end
 
     row.valueFS:SetText(FormatNumber(num))
     self:LayoutRow(row)
@@ -475,7 +497,7 @@ function DotFeedClass:OnCombatEvent(event, _, sharedFeedDesc)
     if not event or not ns.db or not ns.db.showDotFeed then return end
     local desc = sharedFeedDesc or event:DescribeFeed()
     if desc and desc.feed == "DOT" then
-        self:RecordTick(desc.key, desc.spellName, desc.icon, desc.amount, desc.school)
+        self:RecordTick(desc.key, desc.spellName, desc.icon, desc.amount, desc.school, nil, desc.manaCost)
     end
 end
 
@@ -485,7 +507,7 @@ function DotFeedClass:OnCombatFinalized(report)
     end
     for _, entry in ipairs(report.entries or {}) do
         if entry.isDot then
-            self:FinalizeTotal(entry.name, entry.name, entry.icon, entry.total, entry.school)
+            self:FinalizeTotal(entry.name, entry.name, entry.icon, entry.total, entry.school, entry.manaSpent)
         end
     end
 end

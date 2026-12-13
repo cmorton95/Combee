@@ -247,6 +247,36 @@ function CombatLedger:StartSession(now, enemyName, targetType)
     end
     local carryHealChan = (self.activeHealChannel and self.activeHealChannel:IsAlive(t)) and self.activeHealChannel or nil
 
+    local carriedByOldID = {}
+    for i = 1, #carryCasts do
+        if carryCasts[i].id then carriedByOldID[carryCasts[i].id] = carryCasts[i] end
+    end
+    for i = 1, #carryDots do
+        if carryDots[i].id then carriedByOldID[carryDots[i].id] = carryDots[i] end
+    end
+    for i = 1, #carryHeals do
+        if carryHeals[i].id then carriedByOldID[carryHeals[i].id] = carryHeals[i] end
+    end
+    for i = 1, #carryHots do
+        if carryHots[i].id then carriedByOldID[carryHots[i].id] = carryHots[i] end
+    end
+    if carryHealChan and carryHealChan.id then
+        carriedByOldID[carryHealChan.id] = carryHealChan
+    end
+
+    local carryResources = {}
+    local carryResLinkedCause = {}
+    for i = 1, #self.events do
+        local ev = self.events[i]
+        if ev and ev.kind == "RESOURCE" then
+            local linked = ev.causeEventID and carriedByOldID[ev.causeEventID] or nil
+            if linked or (t - (ev.timestamp or 0)) <= 2.0 then
+                carryResources[#carryResources + 1] = ev
+                carryResLinkedCause[#carryResources] = linked
+            end
+        end
+    end
+
     self:ClearAll()
     self.inFight = true
     self.startTime = t
@@ -281,6 +311,12 @@ function CombatLedger:StartSession(now, enemyName, targetType)
     end
     if carryHealChan then
         self:Record(carryHealChan)
+    end
+    for i = 1, #carryResources do
+        local resEv = carryResources[i]
+        local linked = carryResLinkedCause[i]
+        resEv.causeEventID = (linked and linked.id) or nil
+        self:Record(resEv)
     end
 end
 
@@ -525,9 +561,9 @@ function CombatLedger:RecordOrRefreshDoT(spec)
         local existing = byTarget[targetKey]
         if existing and existing:IsAlive(now) then
             existing:RefreshApplication(now, meta, spec.icon, spec.phaseLocked, spec.expiresAt)
-            if spec.manaCost then
-                existing.manaCost = ns.SafeNumber(spec.manaCost) or existing.manaCost
-                existing.manaTagConsumed = false
+            if spec.manaCost ~= nil then
+                existing.manaCost = ns.SafeNumber(spec.manaCost) or 0
+                existing.manaTagConsumed = (existing.manaCost <= 0)
             end
             if spec.causeEventID then
                 existing.causeEventID = spec.causeEventID
@@ -667,9 +703,9 @@ function CombatLedger:RecordOrRefreshHoT(spec)
         local existing = byTarget[targetKey]
         if existing and existing:IsAlive(now) then
             existing:RefreshApplication(now, meta, spec.icon, spec.phaseLocked, spec.expiresAt)
-            if spec.manaCost then
-                existing.manaCost = ns.SafeNumber(spec.manaCost) or existing.manaCost
-                existing.manaTagConsumed = false
+            if spec.manaCost ~= nil then
+                existing.manaCost = ns.SafeNumber(spec.manaCost) or 0
+                existing.manaTagConsumed = (existing.manaCost <= 0)
             end
             if spec.targetUnit then existing.targetUnit = spec.targetUnit end
             if spec.targetName then existing.targetName = spec.targetName end

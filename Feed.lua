@@ -64,6 +64,8 @@ function DamageFeedClass:ResetRowFields(row)
     row.sizeScale    = 1
     row.forceIcon    = false
     row.rawIcon      = nil
+    row.baseSubText  = nil
+    row.manaCost     = nil
 end
 
 local function ResolveRowRoleColor(role, schoolMask)
@@ -109,6 +111,18 @@ function DamageFeedClass:OnReflowRow(row)
 
     local sCol = row.subColorRole and ResolveRowRoleColor(row.subColorRole, nil) or col
     row.subFS:SetTextColor(sCol[1], sCol[2], sCol[3], 0.85)
+
+    local displaySub = row.baseSubText
+    if db.feedShowManaCost == true and row.manaCost and row.manaCost > 0 then
+        local manaTag = "|cff7fc8ff(-" .. (FormatNumber(row.manaCost) or tostring(row.manaCost)) .. " MP)|r"
+        if displaySub and displaySub ~= "" then
+            displaySub = displaySub .. " " .. manaTag
+        else
+            displaySub = manaTag
+        end
+    end
+    row.hasSub = (displaySub ~= nil and displaySub ~= "")
+    row.subFS:SetText(row.hasSub and displaySub or "")
 
     local iconSize = math.max(12, math.floor(baseSize * 0.95 + 0.5))
     local allowIcon = row.forceIcon or db.showProcIcons
@@ -280,7 +294,7 @@ end
 --------------------------------------------------------------------------------
 -- Entry Spawning (Secret-Value Safe!)
 --------------------------------------------------------------------------------
-function DamageFeedClass:PushEntry(mainValue, critMark, subText, colorRole, schoolMask, subColorRole, icon, forceIcon, sizeScale, popScale)
+function DamageFeedClass:PushEntry(mainValue, critMark, subText, colorRole, schoolMask, subColorRole, icon, forceIcon, sizeScale, popScale, manaCost)
     if not self.container or not ns.db or not ns.IsFeatureActive("feeds") or ns.db.showDamageFeed == false then return end
     local db = ns.db
 
@@ -293,29 +307,27 @@ function DamageFeedClass:PushEntry(mainValue, critMark, subText, colorRole, scho
     row.sizeScale    = sizeScale or 1
     row.forceIcon    = (forceIcon == true)
     row.rawIcon      = (not ns.IsSecret(icon)) and icon or nil
+    row.baseSubText  = ns.SafeString(subText)
+    local mc         = ns.SafeNumber(manaCost)
+    row.manaCost     = (mc and mc > 0) and mc or nil
 
     local hasCritMark = (critMark == true)
-    local safeSub = ns.SafeString(subText)
-    local hasSub = (safeSub ~= nil and safeSub ~= "")
-
     row.hasCritMark = hasCritMark
-    row.hasSub      = hasSub
     row.elapsed     = 0
     row.offset      = 0
     row.popScale    = popScale or 1
 
-    -- Apply font & styling BEFORE SetText so FontString always has an active font
+    -- Apply font, dynamic subText/mana tag & styling BEFORE SetText so FontString always has an active font
     self:OnReflowRow(row)
 
     -- Pass mainValue straight to SetText so secret values render natively without Lua errors
     row.valueFS:SetText(mainValue)
     row.critFS:SetText(hasCritMark and "!" or "")
-    row.subFS:SetText(hasSub and safeSub or "")
 
     self:SpawnPreparedRow(row)
 end
 
-function DamageFeedClass:PushDamage(amount, isCrit, schoolMask, sourceName, sourceIcon)
+function DamageFeedClass:PushDamage(amount, isCrit, schoolMask, sourceName, sourceIcon, manaCost)
     if not ns.db or (not ns.IsSecret(amount) and amount == nil) then return end
     local db = ns.db
     local sourceStyle = db.damageSourceStyle or "ICON"
@@ -348,11 +360,12 @@ function DamageFeedClass:PushDamage(amount, isCrit, schoolMask, sourceName, sour
         icon,
         sourceStyle == "ICON",
         crit and (db.critScale or 1.25) or 1,
-        crit and 1.18 or 1
+        crit and 1.18 or 1,
+        manaCost
     )
 end
 
-function DamageFeedClass:PushHeal(amount, isCrit, sourceName, sourceIcon, targetLabel)
+function DamageFeedClass:PushHeal(amount, isCrit, sourceName, sourceIcon, targetLabel, manaCost)
     if not ns.db or ns.db.showHealing == false or (not ns.IsSecret(amount) and amount == nil) then return end
     local db = ns.db
     local sourceStyle = db.damageSourceStyle or "ICON"
@@ -395,7 +408,8 @@ function DamageFeedClass:PushHeal(amount, isCrit, sourceName, sourceIcon, target
         icon,
         sourceStyle == "ICON",
         crit and (db.critScale or 1.25) or 1,
-        crit and 1.18 or 1
+        crit and 1.18 or 1,
+        manaCost
     )
 end
 
@@ -476,26 +490,26 @@ function DamageFeedClass:RunTestBurst()
 
     local samples = {
         { 0.00, function() feed:PushDamage(118, false, 1, "Melee", ic.melee) end },
-        { 0.25, function() if ns.DotFeed then ns.DotFeed:RecordTick("Serpent Sting", "Serpent Sting", ic.serpent, 131, 8, true) end end },
-        { 0.35, function() feed:PushDamage(247, true, 1, "Raptor Strike", ic.raptor) end },
+        { 0.25, function() if ns.DotFeed then ns.DotFeed:RecordTick("Serpent Sting", "Serpent Sting", ic.serpent, 131, 8, true, 115) end end },
+        { 0.35, function() feed:PushDamage(247, true, 1, "Raptor Strike", ic.raptor, 80) end },
         { 0.50, function() if sample.showPets then feed:PushDamage(86, false, 1, "Pet: Claw", ic.pet) end end },
         { 0.65, function() feed:PushProc("Thrash!", ic.thrash, "+1 Attack") end },
-        { 0.80, function() if ns.DotFeed then ns.DotFeed:RecordTick("Immolation Trap", "Immolation Trap", ic.immo, 54, 4, true) end end },
+        { 0.80, function() if ns.DotFeed then ns.DotFeed:RecordTick("Immolation Trap", "Immolation Trap", ic.immo, 54, 4, true, 135) end end },
         { 0.85, function() feed:PushDamage(134, false, 1, "Melee", ic.melee) end },
         { 1.15, function() feed:PushDamage(42, false, 4, "Fiery Weapon", ic.fiery) end },
         { 1.25, function() if ns.DotFeed then ns.DotFeed:RecordTick("Serpent Sting", "Serpent Sting", ic.serpent, 131, 8, true) end end },
         { 1.45, function() feed:PushMiss("Dodge", "Off Hand", ic.offhand) end },
-        { 1.55, function() feed:PushHeal(186, false, "Mend Pet", ic.pet, "Bjork") end },
+        { 1.55, function() feed:PushHeal(186, false, "Mend Pet", ic.pet, "Bjork", 180) end },
         { 1.65, function() feed:PushProc("Mongoose Bite!", ic.mongoose) end },
         { 1.75, function() if ns.DotFeed then ns.DotFeed:RecordTick("Immolation Trap", "Immolation Trap", ic.immo, 54, 4, true) end end },
-        { 2.00, function() feed:PushDamage(312, true, 1, "Mongoose Bite", ic.mongoose) end },
+        { 2.00, function() feed:PushDamage(312, true, 1, "Mongoose Bite", ic.mongoose, 50) end },
         { 2.25, function() if ns.DotFeed then ns.DotFeed:RecordTick("Serpent Sting", "Serpent Sting", ic.serpent, 131, 8, true) end end },
         { 2.35, function() feed:PushProc("Holy Strength!", ic.crusader) end },
         { 2.85, function()
             local endSample = ns.BuildSampleCombatPreview(true)
             if ns.DotFeed then
-                ns.DotFeed:FinalizeTotal("Serpent Sting", "Serpent Sting", endSample.icons.serpent, 393, 8)
-                ns.DotFeed:FinalizeTotal("Immolation Trap", "Immolation Trap", endSample.icons.immo, 108, 4)
+                ns.DotFeed:FinalizeTotal("Serpent Sting", "Serpent Sting", endSample.icons.serpent, 393, 8, 115)
+                ns.DotFeed:FinalizeTotal("Immolation Trap", "Immolation Trap", endSample.icons.immo, 108, 4, 135)
             end
             if ns.IsFeatureActive("combatSummary") and ns.CombatSummary and ns.CombatSummary.Show then
                 ns.CombatSummary:Show(
@@ -504,7 +518,8 @@ function DamageFeedClass:RunTestBurst()
                     endSample.procEntries,
                     endSample.buffEntries,
                     endSample.healEntries,
-                    endSample.healTotal
+                    endSample.healTotal,
+                    endSample.manaStats
                 )
             end
         end },
@@ -521,10 +536,10 @@ end
 
 local FEED_EVENT_HANDLERS = {
     DAMAGE = function(self, desc)
-        self:PushDamage(desc.amount, desc.isCrit, desc.school, desc.spellName, desc.icon)
+        self:PushDamage(desc.amount, desc.isCrit, desc.school, desc.spellName, desc.icon, desc.manaCost)
     end,
     HEAL = function(self, desc)
-        self:PushHeal(desc.amount, desc.isCrit, desc.spellName, desc.icon, desc.targetLabel)
+        self:PushHeal(desc.amount, desc.isCrit, desc.spellName, desc.icon, desc.targetLabel, desc.manaCost)
     end,
     MISS = function(self, desc)
         self:PushMiss(desc.missType, desc.spellName, desc.icon)

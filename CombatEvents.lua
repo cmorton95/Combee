@@ -921,8 +921,10 @@ function DoTEvent:RefreshApplication(now, meta, icon, phaseLocked, explicitExpir
     if meta.school then
         self.school = ns.SafeNumber(meta.school) or self.school
     end
-    self.manaCost        = ns.SafeNumber(meta.manaCost) or self.manaCost or 0
-    self.manaTagConsumed = false
+    if meta.manaCost ~= nil then
+        self.manaCost        = ns.SafeNumber(meta.manaCost) or 0
+        self.manaTagConsumed = (self.manaCost <= 0)
+    end
 
     if locked or not self.isTrap then
         self.nextTickAt = now + period

@@ -1186,7 +1186,8 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
                     recordedCast.linkedDotEvent = dotEv
                 end
                 if manual and not recordedManaSpend then
-                    self:RecordPlayerManaSpend(sid, clean, icon, effectiveManaCost, isFreeCast, recordedCast.id, now)
+                    local spendCauseID = ((not expectsDirect) and dotEv and dotEv.id) or recordedCast.id
+                    self:RecordPlayerManaSpend(sid, clean, icon, effectiveManaCost, isFreeCast, spendCauseID, now)
                     recordedManaSpend = true
                 end
                 self.attribution:InvalidateSchoolAuraScan(dotSchool)
