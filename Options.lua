@@ -493,33 +493,42 @@ function OptionsWindow:BuildFeedsTab(feedPage)
         { value = "RIGHT",  label = "Right" },
     }
     local pctFmt = function(v) return math.floor(v * 100 + 0.5) .. "%" end
+    local function onBackdropStyleChanged(alphaKey, applyFn)
+        if ns.db and (ns.db[alphaKey] or 0) <= 0.005 then
+            ns.db[alphaKey] = 0.45
+            selfWin:Refresh()
+        end
+        if applyFn then applyFn() end
+    end
 
     -- 2A: Damage Feed
     do
         local dmgLeft, dmgRight = UIControls:CreateCardPair(subPages["DAMAGE"], 392, self.themeGroup)
 
         local ly = self:AddSectionHeading(dmgLeft, -14, "Damage Feed")
-        ly = self:AddCheckList(dmgLeft, ly, 23, {
-            { key = "showDamageFeed", label = "Show live damage feed",       cb = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
-            { key = "showHealing",    label = "Show healing",                cb = function() if ns.CombatController then ns.CombatController:SyncPartyHealRegistration() end end },
-            { key = "showMisses",     label = "Show misses / dodges / parries" },
-            { key = "showProcIcons",  label = "Show proc alert icons",       cb = function() if ns.Feed then ns.Feed:ReflowActive() end end },
-            { key = "playProcSound",  label = "Play subtle sound on proc" },
+        ly = self:AddCheckList(dmgLeft, ly, 22, {
+            { key = "showDamageFeed",   label = "Show live damage feed",         cb = function() if ns.Feed then ns.Feed:ApplyLayout() end end },
+            { key = "showHealing",      label = "Show healing",                  cb = function() if ns.CombatController then ns.CombatController:SyncPartyHealRegistration() end end },
+            { key = "showMisses",       label = "Show misses / dodges / parries" },
+            { key = "feedShowManaCost", label = "Show mana cost on casts",       cb = function() if ns.Feed then ns.Feed:ReflowActive() end end },
+            { key = "showProcIcons",    label = "Show proc alert icons",         cb = function() if ns.Feed then ns.Feed:ReflowActive() end end },
+            { key = "playProcSound",    label = "Play subtle sound on proc" },
         })
 
-        ly = ly - 6
+        ly = ly - 4
         local srcDD = self:MakeDropdown(dmgLeft, "damageSourceStyle", CARD_INNER_W, "Source Tag", {
             { value = "OFF",  label = "Off" },
             { value = "ICON", label = "Icon" },
             { value = "TEXT", label = "Text" },
         }, function()
+            if ns.Feed then ns.Feed:ReflowActive() end
             if ns.DotFeed then ns.DotFeed:ApplyLayout() end
         end, 82)
         srcDD:SetPoint("TOPLEFT", 14, ly)
-        ly = ly - 34
+        ly = ly - 32
 
         self:MakeNote(dmgLeft, CARD_INNER_W, ly,
-            "Scrolls direct hits, crits, misses, and procs independently from the DoT and Cooldown feeds.")
+            "Scrolls direct hits, heals, crits, misses, and procs independently from the DoT and Cooldown feeds.")
 
         self:AddOverlayActionBar(
             dmgLeft,
@@ -541,6 +550,14 @@ function OptionsWindow:BuildFeedsTab(feedPage)
             if ns.Feed then ns.Feed:ReflowActive() end
         end, 82)
         alignDD:SetPoint("TOPLEFT", 14, ry)
+        ry = ry - 28
+
+        local bgStyleDD = self:MakeDropdown(dmgRight, "bgStyle", CARD_INNER_W, "Backdrop", ns.FEED_BG_STYLE_OPTIONS, function()
+            onBackdropStyleChanged("bgAlpha", function()
+                if ns.Feed then ns.Feed:ApplyLayout() end
+            end)
+        end, 82)
+        bgStyleDD:SetPoint("TOPLEFT", 14, ry)
         ry = ry - 32
 
         self:AddSliderList(dmgRight, ry, 42, {
@@ -555,8 +572,9 @@ function OptionsWindow:BuildFeedsTab(feedPage)
         local dotLeft, dotRight = UIControls:CreateCardPair(subPages["DOT"], 392, self.themeGroup)
 
         local ly = self:AddSectionHeading(dotLeft, -14, "DoT Feed")
-        ly = self:AddCheckList(dotLeft, ly, 25, {
-            { key = "showDotFeed", label = "Show live DoT feed", cb = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
+        ly = self:AddCheckList(dotLeft, ly, 24, {
+            { key = "showDotFeed",     label = "Show live DoT feed",    cb = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
+            { key = "dotShowManaCost", label = "Show mana cost on DoTs", cb = function() if ns.DotFeed then ns.DotFeed:ApplyLayout() end end },
         })
 
         ly = ly - 8
@@ -587,6 +605,14 @@ function OptionsWindow:BuildFeedsTab(feedPage)
             if ns.DotFeed then ns.DotFeed:ApplyLayout() end
         end, 82)
         dotAlignDD:SetPoint("TOPLEFT", 14, ry)
+        ry = ry - 28
+
+        local dotBgStyleDD = self:MakeDropdown(dotRight, "dotBgStyle", CARD_INNER_W, "Backdrop", ns.FEED_BG_STYLE_OPTIONS, function()
+            onBackdropStyleChanged("dotBgAlpha", function()
+                if ns.DotFeed then ns.DotFeed:ApplyLayout() end
+            end)
+        end, 82)
+        dotBgStyleDD:SetPoint("TOPLEFT", 14, ry)
         ry = ry - 32
 
         self:AddSliderList(dotRight, ry, 42, {
@@ -652,6 +678,14 @@ function OptionsWindow:BuildFeedsTab(feedPage)
             if ns.CooldownFeed then ns.CooldownFeed:ReflowActive() end
         end, 82)
         cdAlignDD:SetPoint("TOPLEFT", 14, ry)
+        ry = ry - 28
+
+        local cdBgStyleDD = self:MakeDropdown(cdRight, "cdBgStyle", CARD_INNER_W, "Backdrop", ns.FEED_BG_STYLE_OPTIONS, function()
+            onBackdropStyleChanged("cdBgAlpha", function()
+                if ns.CooldownFeed then ns.CooldownFeed:ApplyLayout() end
+            end)
+        end, 82)
+        cdBgStyleDD:SetPoint("TOPLEFT", 14, ry)
         ry = ry - 30
 
         ry = self:AddSliderList(cdRight, ry, 38, {
@@ -709,16 +743,27 @@ function OptionsWindow:BuildSummaryTab(page)
         function() if ns.CombatSummary then ns.CombatSummary:ResetPosition() end end
     )
 
-    local ry = self:AddSectionHeading(sumRight, -14, "Layout & Styling")
-    ry = self:AddSliderList(sumRight, ry, 39, {
+    local ry = self:AddSectionHeading(sumRight, -14, "Mana Efficiency")
+    ry = self:AddCheckList(sumRight, ry, 24, {
+        { key = "showManaEfficiency", label = "Show mana efficiency & overheal", cb = function() ns.NotifySettingsChanged("manaEfficiency") end },
+    })
+
+    local effModeDD = self:MakeDropdown(sumRight, "manaEfficiencyMode", CARD_INNER_W, "Mode", ns.MANA_EFFICIENCY_MODE_OPTIONS, function()
+        ns.NotifySettingsChanged("manaEfficiency")
+    end, 52)
+    effModeDD:SetPoint("TOPLEFT", 14, ry - 2)
+    ry = ry - 34
+
+    ry = self:AddSectionHeading(sumRight, ry - 4, "Layout & Styling")
+    ry = self:AddSliderList(sumRight, ry, 38, {
         { key = "summaryWidth",    label = "Popup Width",      min = 160,  max = 360,  step = 8,    fmt = function(v) return v .. " px" end, on = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
         { key = "summaryFontSize", label = "Row Font Size",    min = 10,   max = 18,   step = 1,    fmt = function(v) return v .. " pt" end, on = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
         { key = "summaryOpacity",  label = "Popup Opacity",    min = 0.15, max = 1.00, step = 0.05, fmt = pctFmt, on = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
         { key = "summaryBgAlpha",  label = "Backdrop Opacity", min = 0,    max = 0.95, step = 0.05, fmt = pctFmt, on = function() if ns.CombatSummary then ns.CombatSummary:ApplyLayout() end end },
     })
 
-    self:MakeNote(sumRight, CARD_INNER_W, ry - 6,
-        "Combat Summary Popup is a standalone feature: you can position it anywhere on screen or disable it completely under General -> Global Features without affecting your Damage or DoT feeds.")
+    self:MakeNote(sumRight, CARD_INNER_W, ry - 4,
+        "Mana efficiency & overheal metrics appear in both the Combat Summary popup and the Combat Timeline.")
 end
 
 function OptionsWindow:BuildMeterTab(page)
