@@ -50,10 +50,9 @@ end
 
 function UpcomingCooldownQueue:Hide()
     for i = 1, #self.rows do
-        if self.rows[i].bgTex then
-            self.rows[i].bgTex:Hide()
-        end
-        self.rows[i]:Hide()
+        local r = self.rows[i]
+        r.lastBgStyle = nil
+        r:Hide()
     end
     if self.frame then
         self.frame:Hide()
@@ -72,10 +71,11 @@ end
 function UpcomingCooldownQueue:InvalidateLayout()
     for i = 1, #self.rows do
         local r = self.rows[i]
-        r.lastAlign   = nil
-        r.lastBgStyle = nil
-        r.lastBgAlpha = nil
-        r.cachedNameW = nil
+        r.lastAlign      = nil
+        r.lastBgStyle    = nil
+        r.lastBgAlpha    = nil
+        r.lastRoundedRem = nil
+        r.cachedNameW    = nil
     end
     self.timerWidthCacheFont = nil
 end
@@ -175,9 +175,13 @@ function UpcomingCooldownQueue:LayoutRow(row, item, fontPath, qFontSize, outline
 
     local bgStyle = (ns.db and ns.db.cdBgStyle) or "GRADIENT"
     local bgAlpha = (ns.db and ns.db.cdBgAlpha) or 0
+    local wantRowGrad = (bgStyle == "ROW_GRADIENT" and bgAlpha > 0.005)
+    local bgStateMismatch = (wantRowGrad and ((not row.bgTex) or (not row.bgTex:IsShown())))
+        or ((not wantRowGrad) and (row.bgTex ~= nil and row.bgTex:IsShown()))
 
     -- Compare tuple fields directly (zero per-tick string.format allocations!)
     if nameChanged
+        or bgStateMismatch
         or row.lastAlign ~= align
         or row.lastHasIcon ~= hasIcon
         or row.lastIconSize ~= iconSize
@@ -270,6 +274,9 @@ function UpcomingCooldownQueue:Render(list, count)
 
     local firstRow = self:GetOrCreateRow(1)
     ApplyFontCached(firstRow.timerFS, "timerFontKey", firstRow, fontPath, qFontSize, outlineFlag, db.shadow)
+    if self.timerWidthCacheFont ~= fontSig then
+        firstRow.lastRoundedRem = nil
+    end
     local timerSlotW = self:GetFixedTimerSlotWidth(firstRow.timerFS, fontSig, qFontSize)
 
     local yOff = 0
