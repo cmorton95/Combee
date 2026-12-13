@@ -573,6 +573,7 @@ function CombatSummaryWindow:Init()
         summaryContentHeight      = 0,
         summaryLiftY              = 0,
         lastSummaryArgs           = nil,
+        lastHintText              = nil,
         pendingSummaryPassthrough = false,
     }
 
@@ -594,7 +595,7 @@ function CombatSummaryWindow:Init()
         end,
         onBeginSuck = function()
             if win.ui.summaryClickBtn then win.ui.summaryClickBtn:Hide() end
-            if win.ui.summaryHintFS then win.ui.summaryHintFS:Hide() end
+            win:SetFooterHint(nil)
         end,
         onCaptureFinished = function()
             win:FinishSummaryCapture()
@@ -668,7 +669,7 @@ function CombatSummaryWindow:FinishSummaryCapture()
     self.rt.summaryHoldElapsed = 0
     self.rt.lastSummaryArgs = nil
     if self.ui.summaryClickBtn then self.ui.summaryClickBtn:Hide() end
-    if self.ui.summaryHintFS then self.ui.summaryHintFS:Hide() end
+    self:SetFooterHint(nil)
     self:RestoreSummaryGeometry()
     if self.ui.summaryFrame then
         self.ui.summaryFrame:Hide()
@@ -684,7 +685,7 @@ function CombatSummaryWindow:Hide()
     self.rt.summaryContentHeight = 0
     self.rt.lastSummaryArgs = nil
     if self.ui.summaryClickBtn then self.ui.summaryClickBtn:Hide() end
-    if self.ui.summaryHintFS then self.ui.summaryHintFS:Hide() end
+    self:SetFooterHint(nil)
     if self.ui.summaryFrame then
         self.ui.summaryFrame:Hide()
         self.ui.summaryFrame:SetAlpha(1)
@@ -724,6 +725,34 @@ function CombatSummaryWindow:IsCursorHovering()
     return cx >= left and cx <= right and cy >= bottom and cy <= top
 end
 
+function CombatSummaryWindow:SetFooterHint(text)
+    local fs = self.ui.summaryHintFS
+    if not fs then return end
+    if not text or text == "" then
+        if self.rt.lastHintText ~= nil then
+            self.rt.lastHintText = nil
+            fs:SetText("")
+        end
+        fs:Hide()
+        return
+    end
+    if self.rt.lastHintText ~= text then
+        self.rt.lastHintText = text
+        fs:SetText(text)
+    end
+    fs:Show()
+end
+
+function CombatSummaryWindow:SyncFooterHint(isHovered)
+    local rawHold = (ns.db and ns.db.summaryHoldTime) or 8.0
+    local noTimeout = (rawHold <= 0) or (rawHold >= ns.SUMMARY_NO_TIMEOUT)
+    if isHovered then
+        self:SetFooterHint(self:IsTimelineClickable() and "Click for timeline" or nil)
+    else
+        self:SetFooterHint((not noTimeout) and "Hover to pause" or nil)
+    end
+end
+
 function CombatSummaryWindow:OnSummaryUpdate(dt)
     local frame = self.ui.summaryFrame
     if not self.rt.summaryVisible or not frame or not frame:IsShown() then
@@ -737,7 +766,6 @@ function CombatSummaryWindow:OnSummaryUpdate(dt)
     local hold = math.max(2.0, rawHold)
     local fade = 0.80
     local baseAlpha = self:GetSummaryOpacity()
-    local canClickTL = self:IsTimelineClickable()
 
     if self.beeAnimator:IsActive() then
         if self.beeAnimator:GetPhase() == "APPEAR" and self:IsCursorHovering() then
@@ -746,7 +774,7 @@ function CombatSummaryWindow:OnSummaryUpdate(dt)
                 self.rt.summaryHoldElapsed = math.max(0.15, hold - 1.5)
             end
             frame:SetAlpha(baseAlpha)
-            if self.ui.summaryHintFS then self.ui.summaryHintFS:SetShown(canClickTL) end
+            self:SyncFooterHint(true)
         end
         return
     end
@@ -756,9 +784,9 @@ function CombatSummaryWindow:OnSummaryUpdate(dt)
             self.rt.summaryHoldElapsed = math.max(0.15, hold - 1.5)
         end
         frame:SetAlpha(baseAlpha)
-        if self.ui.summaryHintFS then self.ui.summaryHintFS:SetShown(canClickTL) end
+        self:SyncFooterHint(true)
     else
-        if self.ui.summaryHintFS then self.ui.summaryHintFS:Hide() end
+        self:SyncFooterHint(false)
         self.rt.summaryHoldElapsed = self.rt.summaryHoldElapsed + dt
         if self.rt.summaryHoldElapsed < 0.15 then
             frame:SetAlpha((self.rt.summaryHoldElapsed / 0.15) * baseAlpha)
@@ -1239,6 +1267,7 @@ function CombatSummaryWindow:ApplyLayout()
         and not (self.beeAnimator:IsActive() and self.beeAnimator:GetPhase() == "SUCK") then
         local args = self.rt.lastSummaryArgs
         self:RenderContents(args[1], args[2], args[3], args[4], args[5], args[6], args[7])
+        self:SyncFooterHint(self:IsCursorHovering())
         if ui.summaryFrame and self.rt.summaryHoldElapsed >= 0.15 then
             ui.summaryFrame:SetAlpha(self:GetSummaryOpacity())
         end
@@ -1297,10 +1326,11 @@ function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries,
     self.rt.summaryHoldElapsed = 0
     self:RenderContents(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal, manaStats)
 
-    if ui.summaryHintFS then ui.summaryHintFS:Hide() end
+    self.rt.lastHintText = nil
     if ui.summaryClickBtn then ui.summaryClickBtn:SetShown(self:IsTimelineClickable()) end
     ui.summaryFrame:SetAlpha(0.05 * self:GetSummaryOpacity())
     ui.summaryFrame:Show()
+    self:SyncFooterHint(self:IsCursorHovering())
     self:EnsureUpdating()
 end
 
