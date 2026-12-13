@@ -86,6 +86,9 @@ function FeedBase:ReleaseRow(row)
         row.icon:SetTexture(nil)
         row.icon:Hide()
     end
+    if row.bgTex then
+        row.bgTex:Hide()
+    end
     row.hasIcon  = false
     row.popScale = 1
     row.elapsed  = 0
@@ -99,6 +102,64 @@ function FeedBase:ClearActiveRows()
         self:ReleaseRow(table.remove(self.activeRows, i))
     end
     self:StopUpdating()
+    self:SyncContainerBackdrop(0)
+end
+
+function FeedBase:GetBgAlpha()
+    return 0
+end
+
+function FeedBase:GetBgStyle()
+    return "GRADIENT"
+end
+
+function FeedBase:GetExtraBackdropBottom()
+    return 0
+end
+
+function FeedBase:HasSecondaryActiveContent()
+    return false
+end
+
+function FeedBase:UpdateRowBackdrop(row, align, contentW, rowH)
+    ns.UI.ApplyRowVignette(row, align, contentW, rowH, self:GetBgStyle(), self:GetBgAlpha())
+end
+
+function FeedBase:SyncContainerBackdrop(peakRowAlpha)
+    if not self.overlay or not ns.db then return end
+    local baseAlpha = Clamp(ns.SafeNumber(self:GetBgAlpha()) or 0, 0, 0.95)
+    local style = self:GetBgStyle() or "GRADIENT"
+    local extraBot = math.max(0, ns.SafeNumber(self:GetExtraBackdropBottom()) or 0)
+
+    local effectiveAlpha = 0
+    if style ~= "ROW_GRADIENT" and baseAlpha > 0.005 then
+        if style == "SOLID" or self:IsUnlocked() or self:HasSecondaryActiveContent() then
+            effectiveAlpha = baseAlpha
+        else
+            local vis = peakRowAlpha
+            if vis == nil then
+                vis = 0
+                for i = 1, #self.activeRows do
+                    local r = self.activeRows[i]
+                    local a = r.curAlpha or (r.GetAlpha and r:GetAlpha()) or 1
+                    if a > vis then vis = a end
+                end
+            end
+            effectiveAlpha = baseAlpha * Clamp(vis, 0, 1)
+        end
+    end
+
+    if self._lastBgStyle == style
+        and self._lastBgExtraBot == extraBot
+        and self._lastBgAlpha ~= nil
+        and math.abs(self._lastBgAlpha - effectiveAlpha) < 0.004 then
+        return
+    end
+
+    self._lastBgStyle    = style
+    self._lastBgExtraBot = extraBot
+    self._lastBgAlpha    = effectiveAlpha
+    self.overlay:ApplyBackdrop(effectiveAlpha, style, extraBot)
 end
 
 function FeedBase:EnsureUpdating()
@@ -112,6 +173,9 @@ function FeedBase:StopUpdating()
     if self.isUpdating and self.container then
         self.isUpdating = false
         self.container:SetScript("OnUpdate", nil)
+    end
+    if #self.activeRows == 0 then
+        self:SyncContainerBackdrop(0)
     end
 end
 
@@ -290,6 +354,7 @@ function ScrollingFeed:OnTick(dt)
     local popDur = self.popDuration
 
     local i = 1
+    local peakAlpha = 0
     while i <= #self.activeRows do
         local row = self.activeRows[i]
         row.elapsed = (row.elapsed or 0) + dt
@@ -324,11 +389,14 @@ function ScrollingFeed:OnTick(dt)
             table.remove(self.activeRows, i)
             self:ReleaseRow(row)
         else
-            row:SetAlpha(Clamp(alpha, 0, 1))
+            local clamped = Clamp(alpha, 0, 1)
+            if clamped > peakAlpha then peakAlpha = clamped end
+            row:SetAlpha(clamped)
             self:PositionRow(row)
             i = i + 1
         end
     end
 
+    self:SyncContainerBackdrop(peakAlpha)
     self:StopUpdatingIfIdle()
 end

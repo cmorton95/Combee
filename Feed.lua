@@ -137,6 +137,14 @@ function DamageFeedClass:OnReflowRow(row)
     row.rowHeight = math.max(finalSize + 2, hasIcon and iconSize or 0)
 end
 
+function DamageFeedClass:GetBgAlpha()
+    return (ns.db and ns.db.bgAlpha) or 0
+end
+
+function DamageFeedClass:GetBgStyle()
+    return (ns.db and ns.db.bgStyle) or "GRADIENT"
+end
+
 function DamageFeedClass:LayoutRow(row)
     local db = ns.db
     local align = db.align or "LEFT"
@@ -156,6 +164,16 @@ function DamageFeedClass:LayoutRow(row)
     local h = math.max(row.rowHeight or 20, hasIcon and iconSize or 0)
     local rowW = self.width
     row:SetSize(rowW, h)
+
+    local rawValW = self:SafeStringWidth(row.valueFS, finalSize * 2.6)
+    local valW = (rawValW > 0) and rawValW or (finalSize * 2.6)
+    local critW = hasCritMark and self:SafeStringWidth(row.critFS, finalSize * 0.5) or 0
+    local subW = hasSub and self:SafeStringWidth(row.subFS, 0) or 0
+    local totalW = valW + critW
+    if hasIcon then totalW = totalW + iconSize + gap end
+    if hasSub and subW > 0 then totalW = totalW + subW + gap end
+
+    self:UpdateRowBackdrop(row, align, math.min(rowW, totalW), h)
 
     if align == "RIGHT" then
         row.inner:SetSize(rowW, h)
@@ -200,14 +218,6 @@ function DamageFeedClass:LayoutRow(row)
     end
 
     if align == "CENTER" then
-        local valW = self:SafeStringWidth(row.valueFS, finalSize * 3.0)
-        local critW = hasCritMark and self:SafeStringWidth(row.critFS, finalSize * 0.5) or 0
-        local subW = hasSub and self:SafeStringWidth(row.subFS, 0) or 0
-
-        local totalW = valW + critW
-        if hasIcon then totalW = totalW + iconSize + gap end
-        if hasSub and subW > 0 then totalW = totalW + subW + gap end
-
         row.inner:SetSize(math.max(totalW, 1), h)
         row.inner:SetPoint("CENTER", row, "CENTER", 0, 0)
     else
@@ -276,7 +286,8 @@ function DamageFeedClass:ApplyLayout()
     local activeFeat = ns.IsFeatureActive("feeds")
     local unlocked = self:IsUnlocked()
 
-    self.overlay:ApplyPosition(self.width, self.height, db.bgAlpha or 0)
+    self._lastBgStyle = nil
+    self.overlay:ApplyPosition(self.width, self.height)
 
     if (not activeFeat) or db.showDamageFeed == false then
         self:ClearActiveRows()
@@ -289,6 +300,7 @@ function DamageFeedClass:ApplyLayout()
         self.container:Hide()
     end
     self:ReflowActive()
+    self:SyncContainerBackdrop()
 end
 
 --------------------------------------------------------------------------------

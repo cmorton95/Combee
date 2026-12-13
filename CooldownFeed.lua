@@ -50,6 +50,9 @@ end
 
 function UpcomingCooldownQueue:Hide()
     for i = 1, #self.rows do
+        if self.rows[i].bgTex then
+            self.rows[i].bgTex:Hide()
+        end
         self.rows[i]:Hide()
     end
     if self.frame then
@@ -57,11 +60,22 @@ function UpcomingCooldownQueue:Hide()
     end
 end
 
+function UpcomingCooldownQueue:IsVisible()
+    return self.frame ~= nil and self.frame:IsShown() == true
+end
+
+function UpcomingCooldownQueue:GetVisibleHeight()
+    if not self:IsVisible() then return 0 end
+    return (self.frame:GetHeight() or 0) + 4
+end
+
 function UpcomingCooldownQueue:InvalidateLayout()
     for i = 1, #self.rows do
         local r = self.rows[i]
-        r.lastAlign    = nil
-        r.cachedNameW  = nil
+        r.lastAlign   = nil
+        r.lastBgStyle = nil
+        r.lastBgAlpha = nil
+        r.cachedNameW = nil
     end
     self.timerWidthCacheFont = nil
 end
@@ -159,17 +173,24 @@ function UpcomingCooldownQueue:LayoutRow(row, item, fontPath, qFontSize, outline
         row.icon:Hide()
     end
 
+    local bgStyle = (ns.db and ns.db.cdBgStyle) or "GRADIENT"
+    local bgAlpha = (ns.db and ns.db.cdBgAlpha) or 0
+
     -- Compare tuple fields directly (zero per-tick string.format allocations!)
     if nameChanged
         or row.lastAlign ~= align
         or row.lastHasIcon ~= hasIcon
         or row.lastIconSize ~= iconSize
-        or row.lastFontSize ~= qFontSize then
+        or row.lastFontSize ~= qFontSize
+        or row.lastBgStyle ~= bgStyle
+        or row.lastBgAlpha ~= bgAlpha then
 
         row.lastAlign    = align
         row.lastHasIcon  = hasIcon
         row.lastIconSize = iconSize
         row.lastFontSize = qFontSize
+        row.lastBgStyle  = bgStyle
+        row.lastBgAlpha  = bgAlpha
 
         local rowW = self.width
         row:SetSize(rowW, h)
@@ -177,6 +198,15 @@ function UpcomingCooldownQueue:LayoutRow(row, item, fontPath, qFontSize, outline
         row.icon:ClearAllPoints()
         row.nameFS:ClearAllPoints()
         row.timerFS:ClearAllPoints()
+
+        local nameW = row.cachedNameW
+        if not nameW then
+            local okW, w = pcall(row.nameFS.GetStringWidth, row.nameFS)
+            nameW = (okW and (not ns.IsSecret(w)) and type(w) == "number" and w > 0) and w or (qFontSize * 6.0)
+            row.cachedNameW = nameW
+        end
+        local totalW = nameW + gap + timerSlotW + (hasIcon and (iconSize + gap) or 0)
+        ns.UI.ApplyRowVignette(row, align, math.min(rowW, totalW), h, bgStyle, bgAlpha)
 
         if align == "RIGHT" then
             row.inner:SetSize(rowW, h)
@@ -191,13 +221,6 @@ function UpcomingCooldownQueue:LayoutRow(row, item, fontPath, qFontSize, outline
             end
             row.nameFS:SetPoint("RIGHT", row.timerFS, "LEFT", -gap, 0)
         elseif align == "CENTER" then
-            local nameW = row.cachedNameW
-            if not nameW then
-                local okW, w = pcall(row.nameFS.GetStringWidth, row.nameFS)
-                nameW = (okW and (not ns.IsSecret(w)) and type(w) == "number" and w > 0) and w or (qFontSize * 6.0)
-                row.cachedNameW = nameW
-            end
-            local totalW = nameW + gap + timerSlotW + (hasIcon and (iconSize + gap) or 0)
             row.inner:SetSize(math.max(1, totalW), h)
             row.inner:SetPoint("CENTER", row, "CENTER", 0, 0)
             row.nameFS:SetJustifyH("LEFT")
@@ -304,6 +327,22 @@ function CooldownFeedClass:GetFadeTime()
     return math.max(0.15, (ns.db and ns.db.cdFadeTime) or 0.60)
 end
 
+function CooldownFeedClass:GetBgAlpha()
+    return (ns.db and ns.db.cdBgAlpha) or 0
+end
+
+function CooldownFeedClass:GetBgStyle()
+    return (ns.db and ns.db.cdBgStyle) or "GRADIENT"
+end
+
+function CooldownFeedClass:HasSecondaryActiveContent()
+    return (self.upcomingQueue and self.upcomingQueue:IsVisible()) == true
+end
+
+function CooldownFeedClass:GetExtraBackdropBottom()
+    return (self.upcomingQueue and self.upcomingQueue:GetVisibleHeight()) or 0
+end
+
 function CooldownFeedClass:CreateRow()
     local row = self:CreateBaseRowFrame(240, 24)
     row.textFS = row.inner:CreateFontString(nil, "OVERLAY")
@@ -332,6 +371,10 @@ function CooldownFeedClass:LayoutRow(row)
     row.inner:ClearAllPoints()
     row:SetSize(rowW, h)
 
+    local txtW = self:SafeStringWidth(row.textFS, fontSize * 8.0)
+    local totalW = txtW + (hasIcon and (iconSize + gap) or 0)
+    self:UpdateRowBackdrop(row, align, math.min(rowW, totalW), h)
+
     if align == "RIGHT" then
         row.inner:SetSize(rowW, h)
         row.inner:SetPoint("RIGHT", row, "RIGHT", 0, 0)
@@ -348,8 +391,6 @@ function CooldownFeedClass:LayoutRow(row)
     end
 
     if align == "CENTER" then
-        local txtW = self:SafeStringWidth(row.textFS, fontSize * 8.0)
-        local totalW = txtW + (hasIcon and (iconSize + gap) or 0)
         row.inner:SetSize(math.max(1, totalW), h)
         row.inner:SetPoint("CENTER", row, "CENTER", 0, 0)
     else
@@ -412,10 +453,12 @@ end
 function CooldownFeedClass:UpdateUpcomingView(now)
     if not self.upcomingQueue.frame or not self:IsActive() then
         self.upcomingQueue:Hide()
+        self:SyncContainerBackdrop()
         return
     end
     local list, count = self.tracker:CollectUpcomingEntries(now or GetTime(), MAX_UPCOMING_ROWS)
     self.upcomingQueue:Render(list, count)
+    self:SyncContainerBackdrop()
 end
 
 function CooldownFeedClass:RefreshUpcoming()
@@ -443,7 +486,8 @@ function CooldownFeedClass:ApplyLayout()
     local activeFeat = ns.IsFeatureActive("feeds")
     local unlocked = self:IsUnlocked()
 
-    self.overlay:ApplyPosition(self.width, self.height, db.cdBgAlpha or 0)
+    self._lastBgStyle = nil
+    self.overlay:ApplyPosition(self.width, self.height)
     self.tracker:SyncActiveState()
 
     if not self:IsActive() then
@@ -460,6 +504,7 @@ function CooldownFeedClass:ApplyLayout()
     end
 
     self:ReflowActive()
+    self:SyncContainerBackdrop()
 end
 
 function CooldownFeedClass:OnSourceChanged()

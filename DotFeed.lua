@@ -85,6 +85,14 @@ function DotFeedClass:ClearAll()
     self:ClearActiveRows()
 end
 
+function DotFeedClass:GetBgAlpha()
+    return (ns.db and ns.db.dotBgAlpha) or 0
+end
+
+function DotFeedClass:GetBgStyle()
+    return (ns.db and ns.db.dotBgStyle) or "GRADIENT"
+end
+
 function DotFeedClass:LayoutRow(row)
     if not self.container or not ns.db then return end
     local db = ns.db
@@ -157,6 +165,14 @@ function DotFeedClass:LayoutRow(row)
     row.icon:ClearAllPoints()
     row.labelFS:ClearAllPoints()
 
+    local rawValW = self:SafeStringWidth(row.valueFS, baseSize * 2.5)
+    local totalW = (rawValW > 0) and rawValW or (baseSize * 2.5)
+    if showIcon then totalW = totalW + iconSize + gap end
+    if showCount then totalW = totalW + self:SafeStringWidth(row.countFS, subSize * 1.6) + 3 end
+    if showText then totalW = totalW + self:SafeStringWidth(row.labelFS, 0) + gap end
+
+    self:UpdateRowBackdrop(row, align, math.min(rowW, totalW), h)
+
     if align == "RIGHT" then
         row.inner:SetSize(rowW, h)
         row.inner:SetPoint("RIGHT", row, "RIGHT", 0, 0)
@@ -188,10 +204,6 @@ function DotFeedClass:LayoutRow(row)
             row.labelFS:SetPoint("RIGHT", prev, "LEFT", -gap, 0)
         end
     elseif align == "CENTER" then
-        local totalW = self:SafeStringWidth(row.valueFS, baseSize * 2.5)
-        if showIcon then totalW = totalW + iconSize + gap end
-        if showCount then totalW = totalW + self:SafeStringWidth(row.countFS, subSize * 1.6) + 3 end
-        if showText then totalW = totalW + self:SafeStringWidth(row.labelFS, 0) + gap end
         row.inner:SetSize(math.max(10, totalW), h)
         row.inner:SetPoint("CENTER", row, "CENTER", 0, 0)
 
@@ -315,6 +327,7 @@ function DotFeedClass:OnTick(dt)
     local changed = false
 
     local i = 1
+    local peakAlpha = 0
     while i <= #self.activeRows do
         local row = self.activeRows[i]
 
@@ -340,12 +353,14 @@ function DotFeedClass:OnTick(dt)
             local alpha = math.max(0, 1 - ((idle - holdTime) / fadeDuration))
             row:SetAlpha(alpha)
             row.curAlpha = alpha
+            if alpha > peakAlpha then peakAlpha = alpha end
             i = i + 1
         else
             if row.curAlpha ~= 1 then
                 row:SetAlpha(1)
                 row.curAlpha = 1
             end
+            peakAlpha = 1
             i = i + 1
         end
     end
@@ -353,6 +368,7 @@ function DotFeedClass:OnTick(dt)
     if changed then
         self:ReflowStackedRows()
     end
+    self:SyncContainerBackdrop(peakAlpha)
     self:StopUpdatingIfIdle()
 end
 
@@ -384,7 +400,8 @@ function DotFeedClass:ApplyLayout()
     local unlocked = self:IsUnlocked()
     local activeFeat = ns.IsFeatureActive("feeds")
 
-    self.overlay:ApplyPosition(self.width, self.height, db.dotBgAlpha or 0)
+    self._lastBgStyle = nil
+    self.overlay:ApplyPosition(self.width, self.height)
 
     if (not db.showDotFeed) or (not activeFeat) then
         self:ClearActiveRows()
@@ -398,6 +415,7 @@ function DotFeedClass:ApplyLayout()
     end
 
     self:ReflowActive()
+    self:SyncContainerBackdrop()
 end
 
 function DotFeedClass:OnCombatEnd()
@@ -460,6 +478,7 @@ function DotFeedClass:RecordTick(key, name, icon, tickAmount, schoolMask, forceT
     if isNew then
         self:ReflowStackedRows()
     end
+    self:SyncContainerBackdrop(1)
     self:EnsureUpdating()
 end
 
@@ -490,6 +509,7 @@ function DotFeedClass:FinalizeTotal(key, name, icon, exactTotal, schoolMask, tot
     if isNew then
         self:ReflowStackedRows()
     end
+    self:SyncContainerBackdrop(1)
     self:EnsureUpdating()
 end
 

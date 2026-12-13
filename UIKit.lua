@@ -789,6 +789,45 @@ local overlayOrder = {}    -- ordered array of MovableOverlay instances
 local MovableOverlay = ns.Class("MovableOverlay")
 ns.MovableOverlay = MovableOverlay
 
+local FEED_VIGNETTE_TEXTURE = "Interface\\AddOns\\" .. ADDON .. "\\Media\\FeedVignette64"
+ns.UI.FEED_VIGNETTE_TEXTURE = FEED_VIGNETTE_TEXTURE
+
+function ns.UI.ApplyRowVignette(row, align, contentW, rowH, style, bgAlpha)
+    if not row then return end
+    local alpha = Clamp(ns.SafeNumber(bgAlpha) or 0, 0, 0.95)
+    if style ~= "ROW_GRADIENT" or alpha <= 0.005 then
+        if row.bgTex then
+            row.bgTex:Hide()
+        end
+        return
+    end
+
+    local tex = row.bgTex
+    if not tex then
+        tex = row:CreateTexture(nil, "BACKGROUND")
+        tex:SetTexture(FEED_VIGNETTE_TEXTURE)
+        row.bgTex = tex
+    end
+
+    local padX = 22
+    local padY = 8
+    local pillW = math.max(48, (ns.SafeNumber(contentW) or 80) + padX * 2)
+    local pillH = math.max(24, (ns.SafeNumber(rowH) or 20) + padY * 2)
+    local peakAlpha = math.min(0.95, alpha * 1.25)
+
+    tex:ClearAllPoints()
+    if align == "RIGHT" then
+        tex:SetPoint("RIGHT", row, "RIGHT", padX, 0)
+    elseif align == "CENTER" then
+        tex:SetPoint("CENTER", row, "CENTER", 0, 0)
+    else
+        tex:SetPoint("LEFT", row, "LEFT", -padX, 0)
+    end
+    tex:SetSize(pillW, pillH)
+    tex:SetVertexColor(0.03, 0.04, 0.06, peakAlpha)
+    tex:Show()
+end
+
 function MovableOverlay:Init(spec)
     local container = CreateFrame("Frame", spec.frameName, UIParent)
     container:SetClampedToScreen(true)
@@ -868,7 +907,33 @@ function MovableOverlay:IsUnlocked()
     return self.unlocked
 end
 
-function MovableOverlay:ApplyPosition(w, h, bgAlpha)
+function MovableOverlay:ApplyBackdrop(bgAlpha, bgStyle, extraBottomPx)
+    if not self.bgTex then return end
+    local alpha = Clamp(ns.SafeNumber(bgAlpha) or 0, 0, 0.95)
+    local style = bgStyle or "SOLID"
+    local extraBot = math.max(0, ns.SafeNumber(extraBottomPx) or 0)
+
+    if style == "ROW_GRADIENT" or alpha <= 0.005 then
+        self.bgTex:Hide()
+        return
+    end
+
+    self.bgTex:ClearAllPoints()
+    if style == "GRADIENT" then
+        self.bgTex:SetPoint("TOPLEFT", self.frame, "TOPLEFT", -24, 18)
+        self.bgTex:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT", 24, -18 - extraBot)
+        self.bgTex:SetTexture(FEED_VIGNETTE_TEXTURE)
+        self.bgTex:SetVertexColor(0.03, 0.04, 0.06, alpha)
+    else
+        self.bgTex:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 0, 0)
+        self.bgTex:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT", 0, -extraBot)
+        self.bgTex:SetVertexColor(1, 1, 1, 1)
+        self.bgTex:SetColorTexture(0.04, 0.05, 0.07, alpha)
+    end
+    self.bgTex:Show()
+end
+
+function MovableOverlay:ApplyPosition(w, h, bgAlpha, bgStyle, extraBottomPx)
     if not ns.db then return end
     local db = ns.db
     local kPoint, kRel, kX, kY = self.dbKeys.point, self.dbKeys.relPoint, self.dbKeys.x, self.dbKeys.y
@@ -882,7 +947,7 @@ function MovableOverlay:ApplyPosition(w, h, bgAlpha)
         db[kY] or ns.DEFAULTS[kY] or 0
     )
     if self.bgTex and bgAlpha ~= nil then
-        self.bgTex:SetColorTexture(0.04, 0.05, 0.07, bgAlpha)
+        self:ApplyBackdrop(bgAlpha, bgStyle, extraBottomPx)
     end
     self.guide:SetShown(self.unlocked)
 end
