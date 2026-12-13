@@ -64,6 +64,18 @@ local function GetFrameRectInUISpace(f)
     return l * ratio, r * ratio, t * ratio, b * ratio
 end
 
+local SUMMARY_META_COLOR = { 0.56, 0.61, 0.67 }
+
+local function SafeFontStringWidth(fs, fallback)
+    if fs and fs.GetStringWidth then
+        local ok, w = pcall(fs.GetStringWidth, fs)
+        if ok and not ns.IsSecret(w) and type(w) == "number" and w > 0 then
+            return w
+        end
+    end
+    return fallback or 0
+end
+
 local function CreateSummaryRow(parent)
     local sr = CreateFrame("Frame", nil, parent)
     sr:SetHeight(18)
@@ -84,6 +96,13 @@ local function CreateSummaryRow(parent)
     sr.nameFS:SetJustifyH("LEFT")
     sr.nameFS:SetWordWrap(false)
 
+    sr.metaFS = sr:CreateFontString(nil, "OVERLAY")
+    sr.metaFS:SetFont(ns.GetFontPath(), 10, ns.GetOutlineFlag())
+    sr.metaFS:SetJustifyH("RIGHT")
+    sr.metaFS:SetWordWrap(false)
+    sr.metaFS:SetPoint("RIGHT", sr, "RIGHT", -2, 0)
+    sr.metaFS:Hide()
+
     sr.valFS = sr:CreateFontString(nil, "OVERLAY")
     sr.valFS:SetFont(ns.GetFontPath(), 12, ns.GetOutlineFlag())
     sr.valFS:SetJustifyH("RIGHT")
@@ -91,7 +110,6 @@ local function CreateSummaryRow(parent)
     sr.valFS:SetPoint("RIGHT", sr, "RIGHT", -2, 0)
 
     sr.nameFS:SetPoint("LEFT", sr.icon, "RIGHT", 5, 0)
-    sr.nameFS:SetPoint("RIGHT", sr.valFS, "LEFT", -6, 0)
 
     return sr
 end
@@ -100,6 +118,7 @@ local function CreateSummaryHeader(parent, size)
     local fs = parent:CreateFontString(nil, "OVERLAY")
     fs:SetFont(ns.GetFontPath(), size, ns.GetOutlineFlag())
     fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
     fs:Hide()
     return fs
 end
@@ -763,34 +782,66 @@ end
 function CombatSummaryWindow:RenderSection(sectionKey, maxShown, items, y, padX, opts)
     local sec = self.ui.sections[sectionKey]
     if not sec then return y end
-    local headerFS, rowPool = sec.header, sec.rows
+    local headerFS, headerMetaFS, rowPool = sec.header, sec.headerMeta, sec.rows
     local maxPool = #rowPool
 
     if not items or #items == 0 or maxShown <= 0 then
         headerFS:Hide()
+        if headerMetaFS then headerMetaFS:Hide() end
         for i = 1, maxPool do
             rowPool[i]:Hide()
         end
         return y
     end
 
+    local metaFontSize = opts.metaFontSize or math.max(9, (opts.rowFontSize or 13) - 3)
+
     headerFS:ClearAllPoints()
     headerFS:SetPoint("TOPLEFT", self.ui.summaryFrame, "TOPLEFT", padX, y)
-    headerFS:SetPoint("TOPRIGHT", self.ui.summaryFrame, "TOPRIGHT", -padX, y)
     headerFS:SetFont(opts.fontPath, opts.headerSize, opts.outlineFlag)
     ApplyShadow(headerFS, opts.shadow)
     headerFS:SetTextColor(opts.headerColor[1], opts.headerColor[2], opts.headerColor[3], 0.95)
     headerFS:SetText(opts.headerText)
     headerFS:Show()
 
-    y = y - (opts.headerSize + 7)
+    local headerMetaText = opts.headerMetaText
+    if headerMetaFS and headerMetaText and headerMetaText ~= "" then
+        headerMetaFS:ClearAllPoints()
+        headerMetaFS:SetWidth(0)
+        headerMetaFS:SetFont(opts.fontPath, metaFontSize, opts.outlineFlag)
+        ApplyShadow(headerMetaFS, opts.shadow)
+        headerMetaFS:SetTextColor(SUMMARY_META_COLOR[1], SUMMARY_META_COLOR[2], SUMMARY_META_COLOR[3], 0.92)
+        headerMetaFS:SetText(headerMetaText)
+
+        local hdrW = SafeFontStringWidth(headerFS, opts.headerSize * 6)
+        local metaW = SafeFontStringWidth(headerMetaFS, metaFontSize * 7)
+        if (hdrW + metaW + 8) <= opts.totalW then
+            headerMetaFS:SetJustifyH("RIGHT")
+            headerMetaFS:SetPoint("TOPRIGHT", self.ui.summaryFrame, "TOPRIGHT", -padX, y - math.max(0, opts.headerSize - metaFontSize - 1))
+            headerMetaFS:Show()
+            y = y - (opts.headerSize + 7)
+        else
+            headerMetaFS:SetJustifyH("LEFT")
+            headerMetaFS:SetPoint("TOPLEFT", self.ui.summaryFrame, "TOPLEFT", padX + 1, y - (opts.headerSize + 2))
+            headerMetaFS:SetWidth(opts.totalW - 2)
+            headerMetaFS:Show()
+            y = y - (opts.headerSize + metaFontSize + 9)
+        end
+    else
+        if headerMetaFS then
+            headerMetaFS:SetText("")
+            headerMetaFS:Hide()
+        end
+        y = y - (opts.headerSize + 7)
+    end
+
     local count = math.min(#items, math.min(maxPool, maxShown))
 
     for i = 1, maxPool do
         local sr = rowPool[i]
         if i <= count then
             local entry = items[i]
-            local col, valStr, frac = opts.describeEntry(entry)
+            local col, valStr, frac, metaStr = opts.describeEntry(entry)
 
             sr:ClearAllPoints()
             sr:SetPoint("TOPLEFT", self.ui.summaryFrame, "TOPLEFT", padX, y)
@@ -800,30 +851,53 @@ function CombatSummaryWindow:RenderSection(sectionKey, maxShown, items, y, padX,
             sr.bar:SetWidth(math.max(2, math.floor(opts.totalW * frac + 0.5)))
             sr.bar:SetColorTexture(col[1], col[2], col[3], opts.barAlpha or 0.16)
 
-            sr.icon:SetSize(opts.iconSize, opts.iconSize)
-            if not ns.IsSecret(entry.icon) and entry.icon ~= nil then
-                sr.icon:SetTexture(entry.icon)
-                sr.icon:Show()
-                sr.nameFS:ClearAllPoints()
-                sr.nameFS:SetPoint("LEFT", sr.icon, "RIGHT", 5, 0)
-                sr.nameFS:SetPoint("RIGHT", sr.valFS, "LEFT", -6, 0)
-            else
-                sr.icon:Hide()
-                sr.nameFS:ClearAllPoints()
-                sr.nameFS:SetPoint("LEFT", sr, "LEFT", 2, 0)
-                sr.nameFS:SetPoint("RIGHT", sr.valFS, "LEFT", -6, 0)
-            end
-
             sr.nameFS:SetFont(opts.fontPath, opts.rowFontSize, opts.outlineFlag)
             sr.valFS:SetFont(opts.fontPath, opts.rowFontSize, opts.outlineFlag)
+            sr.metaFS:SetFont(opts.fontPath, metaFontSize, opts.outlineFlag)
             ApplyShadow(sr.nameFS, opts.shadow)
             ApplyShadow(sr.valFS, opts.shadow)
-
-            sr.nameFS:SetTextColor(0.92, 0.94, 0.96, 0.95)
-            sr.nameFS:SetText(entry.name or opts.defaultName)
+            ApplyShadow(sr.metaFS, opts.shadow)
 
             sr.valFS:SetTextColor(col[1], col[2], col[3], 1)
             sr.valFS:SetText(valStr)
+
+            local hasMeta = (metaStr ~= nil and metaStr ~= "")
+            sr.valFS:ClearAllPoints()
+            if hasMeta then
+                sr.metaFS:SetTextColor(SUMMARY_META_COLOR[1], SUMMARY_META_COLOR[2], SUMMARY_META_COLOR[3], 0.92)
+                sr.metaFS:SetText(metaStr)
+                sr.metaFS:ClearAllPoints()
+                sr.metaFS:SetPoint("RIGHT", sr, "RIGHT", -2, 0)
+                sr.metaFS:Show()
+                sr.valFS:SetPoint("RIGHT", sr.metaFS, "LEFT", -4, 0)
+            else
+                sr.metaFS:SetText("")
+                sr.metaFS:Hide()
+                sr.valFS:SetPoint("RIGHT", sr, "RIGHT", -2, 0)
+            end
+
+            local hasIcon = (not ns.IsSecret(entry.icon)) and (entry.icon ~= nil)
+            sr.icon:SetSize(opts.iconSize, opts.iconSize)
+            sr.nameFS:ClearAllPoints()
+            local leftUsed
+            if hasIcon then
+                sr.icon:SetTexture(entry.icon)
+                sr.icon:Show()
+                sr.nameFS:SetPoint("LEFT", sr.icon, "RIGHT", 5, 0)
+                leftUsed = 2 + opts.iconSize + 5
+            else
+                sr.icon:Hide()
+                sr.nameFS:SetPoint("LEFT", sr, "LEFT", 2, 0)
+                leftUsed = 2
+            end
+
+            local valW = SafeFontStringWidth(sr.valFS, opts.rowFontSize * 3.5)
+            local metaW = hasMeta and (SafeFontStringWidth(sr.metaFS, metaFontSize * 5.0) + 4) or 0
+            local availNameW = math.max(18, opts.totalW - leftUsed - (2 + metaW + valW + 5))
+            sr.nameFS:SetWidth(availNameW)
+
+            sr.nameFS:SetTextColor(0.92, 0.94, 0.96, 0.95)
+            sr.nameFS:SetText(entry.name or opts.defaultName)
 
             sr:Show()
             y = y - (opts.rowH + 2)
@@ -891,28 +965,32 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
     self:PaintBackdrop()
 
     local y = padTop
+    local metaFontSize = math.max(9, rowFontSize - 3)
     local sharedOpts = {
-        fontPath    = fontPath,
-        outlineFlag = outlineFlag,
-        shadow      = db.shadow,
-        rowFontSize = rowFontSize,
-        headerSize  = headerSize,
-        rowH        = rowH,
-        iconSize    = iconSize,
-        totalW      = innerW,
+        fontPath     = fontPath,
+        outlineFlag  = outlineFlag,
+        shadow       = db.shadow,
+        rowFontSize  = rowFontSize,
+        metaFontSize = metaFontSize,
+        headerSize   = headerSize,
+        rowH         = rowH,
+        iconSize     = iconSize,
+        totalW       = innerW,
     }
 
     if hasDmg then
         local topVal = math.max(1, entries[1].total or grandTotal)
         local dmgHeader = "Combat  |cffffffff" .. (FormatNumber(grandTotal) or "0") .. "|r"
+        local dmgHeaderMeta = nil
         if showEff and dmgManaTot and dmgManaTot > 0 then
             local effStr = ns.FormatManaEfficiency(grandTotal, dmgManaTot, false, false)
             if effStr then
-                dmgHeader = dmgHeader .. "  |cff7fc8ff" .. effStr .. "|r"
+                dmgHeaderMeta = "(" .. effStr .. ")"
             end
         end
         sharedOpts.headerColor = th.accent
         sharedOpts.headerText = dmgHeader
+        sharedOpts.headerMetaText = dmgHeaderMeta
         sharedOpts.defaultName = "Attack"
         sharedOpts.barAlpha = 0.17
         sharedOpts.describeEntry = function(e)
@@ -920,13 +998,14 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
             local frac = ns.Clamp(e.total / topVal, 0.04, 1)
             local col = ns.ResolveSchoolColor(e.school, db.colors.damage)
             local valTxt = string.format("%s |cff9aa3ad%d%%|r", FormatNumber(e.total) or "0", pct)
+            local metaTxt = nil
             if showEff and (e.manaSpent or 0) > 0 then
                 local rowEff = ns.FormatManaEfficiency(e.total, e.manaSpent, false, true)
                 if rowEff then
-                    valTxt = valTxt .. " |cff7fc8ff" .. rowEff .. "|r"
+                    metaTxt = "(" .. rowEff .. ")"
                 end
             end
-            return col, valTxt, frac
+            return col, valTxt, frac, metaTxt
         end
         y = self:RenderSection("damage", maxAbilities, entries, y, padX, sharedOpts)
     else
@@ -938,20 +1017,26 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
         local healCol = (db.colors and db.colors.heal) or ns.DEFAULTS.colors.heal
         local topHeal = math.max(1, healEntries[1].total or healTotal)
         local healHeader = "Healing  |cffffffff" .. (FormatNumber(healTotal) or "0") .. "|r"
+        local healHeaderMeta = nil
         if showEff then
             local rawHealTot = healTotal + (overhealTot or 0)
             local ohPct = (rawHealTot > 0 and (overhealTot or 0) > 0) and math.floor(((overhealTot / rawHealTot) * 100) + 0.5) or 0
             local hEffStr = (healManaTot and healManaTot > 0) and ns.FormatManaEfficiency(healTotal, healManaTot, true, true) or nil
-            if ohPct > 0 then
-                local wastePart = ((wastedManaTot or 0) > 0) and (" -" .. (FormatNumber(wastedManaTot) or "0") .. "MP") or ""
-                healHeader = healHeader .. string.format(" |cffe6b86a%d%% OH%s|r", ohPct, wastePart)
-            end
+            local parts = {}
             if hEffStr then
-                healHeader = healHeader .. " |cff7fc8ff" .. hEffStr .. "|r"
+                parts[#parts + 1] = hEffStr
+            end
+            if ohPct > 0 then
+                local wastePart = ((wastedManaTot or 0) > 0) and (", -" .. (FormatNumber(wastedManaTot) or "0") .. " MP") or ""
+                parts[#parts + 1] = string.format("%d%% OH%s", ohPct, wastePart)
+            end
+            if #parts > 0 then
+                healHeaderMeta = "(" .. table.concat(parts, " • ") .. ")"
             end
         end
         sharedOpts.headerColor = healCol
         sharedOpts.headerText = healHeader
+        sharedOpts.headerMetaText = healHeaderMeta
         sharedOpts.defaultName = "Heal"
         sharedOpts.barAlpha = 0.16
         sharedOpts.describeEntry = function(he)
@@ -959,20 +1044,25 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
             local hPct = math.floor((ht / healTotal) * 100 + 0.5)
             local frac = ns.Clamp(ht / topHeal, 0.06, 1)
             local valTxt = string.format("%s |cff9aa3ad%d%%|r", FormatNumber(ht) or "0", hPct)
+            local metaTxt = nil
             if showEff then
-                local oh = ns.SafeNumber(he.overheal) or 0
-                local ohP = (ht + oh > 0 and oh > 0) and math.floor((oh / (ht + oh)) * 100 + 0.5) or 0
-                if ohP > 0 then
-                    valTxt = valTxt .. string.format(" |cffe6b86a%d%%OH|r", ohP)
-                end
+                local rowParts = {}
                 if (he.manaSpent or 0) > 0 then
                     local rowEff = ns.FormatManaEfficiency(ht, he.manaSpent, true, true)
                     if rowEff then
-                        valTxt = valTxt .. " |cff7fc8ff" .. rowEff .. "|r"
+                        rowParts[#rowParts + 1] = rowEff
                     end
                 end
+                local oh = ns.SafeNumber(he.overheal) or 0
+                local ohP = (ht + oh > 0 and oh > 0) and math.floor((oh / (ht + oh)) * 100 + 0.5) or 0
+                if ohP > 0 then
+                    rowParts[#rowParts + 1] = string.format("%d%% OH", ohP)
+                end
+                if #rowParts > 0 then
+                    metaTxt = "(" .. table.concat(rowParts, ", ") .. ")"
+                end
             end
-            return healCol, valTxt, frac
+            return healCol, valTxt, frac, metaTxt
         end
         y = self:RenderSection("healing", SUMMARY_MAX_HEALS, healEntries, y, padX, sharedOpts)
     else
@@ -989,11 +1079,12 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
         local topCount = math.max(1, procEntries[1].count or 1)
         sharedOpts.headerColor = procCol
         sharedOpts.headerText = "Procs  |cffffffff" .. tostring(totalProcs) .. "|r"
+        sharedOpts.headerMetaText = nil
         sharedOpts.defaultName = "Proc"
         sharedOpts.barAlpha = 0.16
         sharedOpts.describeEntry = function(pe)
             local c = pe.count or 1
-            return procCol, "x" .. tostring(c), ns.Clamp(c / topCount, 0.08, 1)
+            return procCol, "x" .. tostring(c), ns.Clamp(c / topCount, 0.08, 1), nil
         end
         y = self:RenderSection("procs", SUMMARY_MAX_PROCS, procEntries, y, padX, sharedOpts)
     else
@@ -1014,6 +1105,7 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
         else
             sharedOpts.headerText = "Buffs (est.)  |cffffffff~" .. (FormatNumber(totalBuffDmg) or "0") .. "|r"
         end
+        sharedOpts.headerMetaText = nil
         sharedOpts.defaultName = "Buff"
         sharedOpts.barAlpha = 0.15
         sharedOpts.describeEntry = function(be)
@@ -1098,10 +1190,11 @@ function CombatSummaryWindow:Bootstrap()
         local spec = SECTION_SPECS[s]
         local rows = {}
         local header = CreateSummaryHeader(ui.summaryFrame, spec.headerSize)
+        local headerMeta = CreateSummaryHeader(ui.summaryFrame, math.max(9, spec.headerSize - 3))
         for i = 1, spec.maxRows do
             rows[i] = CreateSummaryRow(ui.summaryFrame)
         end
-        ui.sections[spec.key] = { header = header, rows = rows }
+        ui.sections[spec.key] = { header = header, headerMeta = headerMeta, rows = rows }
     end
 
     ui.summaryHintFS = ui.summaryFrame:CreateFontString(nil, "OVERLAY")
