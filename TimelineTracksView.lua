@@ -52,6 +52,16 @@ local function GetHealColor()
     return (ns.db and ns.db.colors and ns.db.colors.heal) or ns.DEFAULTS.colors.heal
 end
 
+local function SafeFSWidth(fs, fallback)
+    if fs and fs.GetStringWidth then
+        local ok, w = pcall(fs.GetStringWidth, fs)
+        if ok and not ns.IsSecret(w) and type(w) == "number" and w > 0 then
+            return w
+        end
+    end
+    return fallback or 0
+end
+
 local TimelineTracksView = ns.Class("TimelineTracksView")
 ns.TimelineTracksView = TimelineTracksView
 
@@ -441,6 +451,7 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
     self.window:SyncVerticalSlider()
 
     local sectionRowIdx = 0
+    local showEff = (ns.db == nil or ns.db.showManaEfficiency ~= false)
     for i, tr in ipairs(self.builtTracks) do
         local lr = self.labelRowFrames[i]
         if not lr then
@@ -451,8 +462,10 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
             lr.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             lr.icon:SetPoint("LEFT", 6, 0)
             lr.nameFS = UI.MakeText(lr, 11, th.text, "LEFT", true)
-            lr.valFS = UI.MakeText(lr, 11, th.dim, "RIGHT", true)
+            lr.valFS  = UI.MakeText(lr, 11, th.dim, "RIGHT", true)
             lr.valFS:SetPoint("RIGHT", -6, 0)
+            lr.metaFS = UI.MakeText(lr, 9, th.dim, "RIGHT", true)
+            lr.metaFS:Hide()
             lr:SetScript("OnEnter", OnLabelRowEnter)
             lr:SetScript("OnLeave", OnPooledItemLeave)
             self.labelRowFrames[i] = lr
@@ -482,9 +495,11 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
             lr.bg:SetColorTexture(pp.hdrLblBg[1], pp.hdrLblBg[2], pp.hdrLblBg[3], pp.hdrLblBg[4])
             lr.icon:Hide()
             lr.valFS:SetText("")
+            lr.metaFS:SetText("")
+            lr.metaFS:Hide()
             lr.nameFS:ClearAllPoints()
+            lr.nameFS:SetWidth(innerLabelW - 14)
             lr.nameFS:SetPoint("LEFT", 8, 0)
-            lr.nameFS:SetPoint("RIGHT", -6, 0)
             lr.nameFS:SetTextColor(tr.color[1], tr.color[2], tr.color[3], 1)
             lr.nameFS:SetText(tr.title)
 
@@ -503,22 +518,6 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
             lr.bg:SetColorTexture(rowCol[1], rowCol[2], rowCol[3], rowCol[4])
 
             local d = tr.data
-            if (not ns.IsSecret(d.icon)) and d.icon ~= nil then
-                lr.icon:SetTexture(d.icon)
-                lr.icon:Show()
-                lr.nameFS:ClearAllPoints()
-                lr.nameFS:SetPoint("LEFT", lr.icon, "RIGHT", 6, 0)
-                lr.nameFS:SetPoint("RIGHT", lr.valFS, "LEFT", -6, 0)
-            else
-                lr.icon:Hide()
-                lr.nameFS:ClearAllPoints()
-                lr.nameFS:SetPoint("LEFT", 8, 0)
-                lr.nameFS:SetPoint("RIGHT", lr.valFS, "LEFT", -6, 0)
-            end
-
-            lr.nameFS:SetTextColor(th.text[1], th.text[2], th.text[3], 0.95)
-            lr.nameFS:SetText(d.name or "")
-
             if tr.kind == "damage" or tr.kind == "heal" then
                 lr.trackData = d
                 lr.trackKind = tr.kind
@@ -529,6 +528,7 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
                 lr:EnableMouse(false)
             end
 
+            local metaTxt = nil
             if tr.kind == "damage" then
                 if (d.total or 0) <= 0 and d.hits and #d.hits > 0 then
                     local missCol = GetMissColor()
@@ -538,11 +538,35 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
                     local col = ns.ResolveSchoolColor(d.school, th.text)
                     lr.valFS:SetTextColor(col[1], col[2], col[3], 1)
                     lr.valFS:SetText(FormatNumber(d.total or 0) or "0")
+                    if showEff and (d.total or 0) > 0 and (d.manaSpent or 0) > 0 then
+                        local eff = ns.FormatManaEfficiency and ns.FormatManaEfficiency(d.total, d.manaSpent, false, true) or nil
+                        if eff then
+                            metaTxt = "(" .. eff .. ")"
+                        end
+                    end
                 end
             elseif tr.kind == "heal" then
                 local healCol = GetHealColor()
                 lr.valFS:SetTextColor(healCol[1], healCol[2], healCol[3], 1)
                 lr.valFS:SetText(FormatNumber(d.total or 0) or "0")
+                if showEff then
+                    local parts = {}
+                    if (d.total or 0) > 0 and (d.manaSpent or 0) > 0 then
+                        local eff = ns.FormatManaEfficiency and ns.FormatManaEfficiency(d.total, d.manaSpent, true, true) or nil
+                        if eff then
+                            parts[#parts + 1] = eff
+                        end
+                    end
+                    local oh = ns.SafeNumber(d.overheal) or 0
+                    local ht = ns.SafeNumber(d.total) or 0
+                    local ohP = (ht + oh > 0 and oh > 0) and math.floor((oh / (ht + oh)) * 100 + 0.5) or 0
+                    if ohP > 0 then
+                        parts[#parts + 1] = string.format("%d%% OH", ohP)
+                    end
+                    if #parts > 0 then
+                        metaTxt = "(" .. table.concat(parts, ", ") .. ")"
+                    end
+                end
             elseif tr.kind == "buff" then
                 lr.valFS:SetTextColor(BUFF_COLOR[1], BUFF_COLOR[2], BUFF_COLOR[3], 1)
                 local showEst = ns.db and ns.db.showBuffImpact and d.estTotal and d.estTotal > 0
@@ -551,6 +575,42 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
                 lr.valFS:SetTextColor(procCol[1], procCol[2], procCol[3], 1)
                 lr.valFS:SetText("x" .. tostring(d.count or 1))
             end
+
+            local hasMeta = (metaTxt ~= nil and metaTxt ~= "")
+            lr.valFS:ClearAllPoints()
+            if hasMeta then
+                lr.valFS:SetPoint("TOPRIGHT", lr, "TOPRIGHT", -6, -2)
+                lr.metaFS:ClearAllPoints()
+                lr.metaFS:SetPoint("BOTTOMRIGHT", lr, "BOTTOMRIGHT", -6, 2)
+                lr.metaFS:SetTextColor(th.dim[1], th.dim[2], th.dim[3], 0.88)
+                lr.metaFS:SetText(metaTxt)
+                lr.metaFS:Show()
+            else
+                lr.metaFS:SetText("")
+                lr.metaFS:Hide()
+                lr.valFS:SetPoint("RIGHT", lr, "RIGHT", -6, 0)
+            end
+
+            local hasIcon = (not ns.IsSecret(d.icon)) and (d.icon ~= nil)
+            local leftUsed
+            lr.nameFS:ClearAllPoints()
+            if hasIcon then
+                lr.icon:SetTexture(d.icon)
+                lr.icon:Show()
+                lr.nameFS:SetPoint("LEFT", lr.icon, "RIGHT", 6, 0)
+                leftUsed = 6 + 16 + 6
+            else
+                lr.icon:Hide()
+                lr.nameFS:SetPoint("LEFT", 8, 0)
+                leftUsed = 8
+            end
+
+            local valW = SafeFSWidth(lr.valFS, 28)
+            local metaW = hasMeta and SafeFSWidth(lr.metaFS, 48) or 0
+            local rightUsed = 6 + math.max(valW, metaW) + 6
+            lr.nameFS:SetWidth(math.max(24, innerLabelW - leftUsed - rightUsed))
+            lr.nameFS:SetTextColor(th.text[1], th.text[2], th.text[3], 0.95)
+            lr.nameFS:SetText(d.name or "")
 
             pr:SetSize(innerPlotW, ROW_HEIGHT)
             pr:SetPoint("TOPLEFT", self.plotContent, "TOPLEFT", 0, tr.y)

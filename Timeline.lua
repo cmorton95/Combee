@@ -819,7 +819,7 @@ function TimelineWindow:RefreshStatsBar()
     if showEff and dmgMana and dmgMana > 0 and total > 0 then
         local eff = ns.FormatManaEfficiency(total, dmgMana, false, false)
         if eff then
-            dmgEffPart = " • |cff7fc8ff" .. eff .. "|r"
+            dmgEffPart = ", " .. eff
         end
     end
 
@@ -840,16 +840,16 @@ function TimelineWindow:RefreshStatsBar()
                     wMana = wMana + (ns.SafeNumber(ht.wastedMana) or 0)
                 end
             end
-            if (ohTot or 0) > 0 then
-                local ohPct = math.floor(((ohTot / (hTotal + ohTot)) * 100) + 0.5)
-                local lostTxt = ((wMana or 0) > 0) and (", -" .. (FormatNumber(wMana) or "0") .. " MP") or ""
-                hExtra = hExtra .. string.format(" • |cffe6b86a%d%% OH%s|r", ohPct, lostTxt)
-            end
             if (hMana or 0) > 0 then
                 local hEff = ns.FormatManaEfficiency(hTotal, hMana, true, false)
                 if hEff then
-                    hExtra = hExtra .. " • |cff7fc8ff" .. hEff .. "|r"
+                    hExtra = hExtra .. ", " .. hEff
                 end
+            end
+            if (ohTot or 0) > 0 then
+                local ohPct = math.floor(((ohTot / (hTotal + ohTot)) * 100) + 0.5)
+                local lostTxt = ((wMana or 0) > 0) and (" -" .. (FormatNumber(wMana) or "0") .. " MP") or ""
+                hExtra = hExtra .. string.format(", %d%% OH%s", ohPct, lostTxt)
             end
         end
         healPart = string.format("   •   Healing: %s (%.1f HPS%s)", FormatNumber(hTotal) or "0", hps, hExtra)
