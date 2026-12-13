@@ -214,6 +214,7 @@ function DamageEvent:Init(spec)
     self.resolvedDamage     = numAmt or 0
     self.isCrit             = (spec.isCrit == true)
     self.school             = self.school or 1
+    self.manaCost           = ns.SafeNumber(spec.manaCost) or 0
     self.bucket             = SpellCatalog:ClassifyDamageBucket(self.canonicalName or "Melee", self.school, self:IsPeriodic(), self.via)
     local critMult          = SPELL_CRIT_BUCKETS[self.bucket] and 1.5 or 2.0
     self.baseWeight         = self.isCrit and critMult or 1.0
@@ -327,6 +328,7 @@ function DamageEvent:DescribeFeed()
         school    = self.school,
         spellName = self.spellName,
         icon      = self.icon,
+        manaCost  = (self.manaCost and self.manaCost > 0) and self.manaCost or nil,
     }
 end
 
@@ -371,6 +373,7 @@ function DoTTickEvent:DescribeFeed()
             icon      = self.icon,
             amount    = self.amount,
             school    = self.school,
+            manaCost  = (self.manaCost and self.manaCost > 0) and self.manaCost or nil,
         }
     end
     return DamageEvent.DescribeFeed(self)
@@ -432,6 +435,7 @@ function CombatEvent.NewImpactFromSignal(signal, spec)
         school         = signal.schoolMask or spec.school or 1,
         auraInstanceID = spec.auraInstanceID,
         causeEventID   = spec.causeEventID,
+        manaCost       = spec.manaCost,
         via            = spec.via,
     }
     if signal.isMiss then
@@ -474,6 +478,10 @@ function CastEvent:Init(spec)
     self.missOnly         = (spec.missOnly == true)
     self.expectsDirectHit = (spec.expectsDirectHit == true)
     self.impactConsumed   = false
+    self.manaCost         = ns.SafeNumber(spec.manaCost) or 0
+    self.manaCostPerSec   = ns.SafeNumber(spec.manaCostPerSec) or 0
+    self.isFreeProc       = (spec.isFreeProc == true)
+    self.manaTagConsumed  = false
 
     local window = 3.2
     if self.isHeal then
@@ -573,6 +581,11 @@ function CastEvent:SpawnImpactEvent(signal, viaOverride)
     if signal.isMiss and self.linkedDotEvent and (not self.isAoE) then
         self.linkedDotEvent:Stop(signal.timestamp, true)
     end
+    local tagMana = nil
+    if (not signal.isMiss) and (not self.manaTagConsumed) and (self.manaCost or 0) > 0 then
+        self.manaTagConsumed = true
+        tagMana = self.manaCost
+    end
     local baseClean = CleanSpellName(self.spellName) or self.spellName or "Attack"
     local dispName = self.isPet and ("Pet: " .. baseClean) or baseClean
     return CombatEvent.NewImpactFromSignal(signal, {
@@ -588,6 +601,7 @@ function CastEvent:SpawnImpactEvent(signal, viaOverride)
         icon          = self:ResolveDynamicIcon(),
         school        = self.school,
         causeEventID  = self.id,
+        manaCost      = tagMana,
         via           = viaOverride or (self.isPet and "pet_ability" or "cast"),
     })
 end
@@ -663,6 +677,11 @@ function CastEvent:SpawnHealEvent(signal, viaOverride)
     else
         self.impactConsumed = true
     end
+    local tagMana = nil
+    if (not self.manaTagConsumed) and (self.manaCost or 0) > 0 then
+        self.manaTagConsumed = true
+        tagMana = self.manaCost
+    end
     local clean = CleanSpellName(self.spellName) or self.spellName or "Heal"
     return ns.HealEvent:New({
         timestamp     = signal.timestamp,
@@ -682,6 +701,7 @@ function CastEvent:SpawnHealEvent(signal, viaOverride)
         amount        = signal.amount,
         isCrit        = signal.isCrit,
         isPeriodic    = false,
+        manaCost      = tagMana,
         causeEventID  = self.id,
         via           = viaOverride or (self.isAoE and "aoe_heal" or "heal_cast"),
     })
@@ -794,10 +814,13 @@ function DoTEvent:Init(spec)
     self.hasDirectHit = (meta.hasDirectHit == true)
     self.phaseLocked   = phaseLocked
     self.stoppedAt     = nil
-    self.lastPulseAt   = nil
-    self.pulseHitUnits = nil
-    self.tickCount     = 0
-    self.tickEventIDs  = {}
+    self.lastPulseAt     = nil
+    self.pulseHitUnits   = nil
+    self.tickCount       = 0
+    self.tickEventIDs    = {}
+    self.manaCost        = ns.SafeNumber(spec.manaCost) or 0
+    self.manaCostPerSec  = ns.SafeNumber(spec.manaCostPerSec) or 0
+    self.manaTagConsumed = false
 
     if isTrap or isAoE then
         self.targetKey = "_aoe"
@@ -898,6 +921,8 @@ function DoTEvent:RefreshApplication(now, meta, icon, phaseLocked, explicitExpir
     if meta.school then
         self.school = ns.SafeNumber(meta.school) or self.school
     end
+    self.manaCost        = ns.SafeNumber(meta.manaCost) or self.manaCost or 0
+    self.manaTagConsumed = false
 
     if locked or not self.isTrap then
         self.nextTickAt = now + period
@@ -1174,6 +1199,11 @@ function DoTEvent:SpawnTickEvent(signal, now, viaOverride)
             via            = via,
         })
     end
+    local tagMana = nil
+    if (not self.manaTagConsumed) and (self.manaCost or 0) > 0 and (not self.hasDirectHit) then
+        self.manaTagConsumed = true
+        tagMana = self.manaCost
+    end
     local via = viaOverride or (self.isChannel and "channel_tick" or "dot_phase")
     return DoTTickEvent:New({
         timestamp      = now,
@@ -1193,6 +1223,7 @@ function DoTEvent:SpawnTickEvent(signal, now, viaOverride)
         school         = signal.schoolMask or self.school or 1,
         amount         = signal.amount,
         isCrit         = signal.isCrit,
+        manaCost       = tagMana,
         auraInstanceID = self.auraInstanceID,
         causeEventID   = self.id,
         via            = via,
@@ -1213,7 +1244,20 @@ function HealEvent:Init(spec)
     self.isCrit          = (spec.isCrit == true)
     self.isPeriodic      = (spec.isPeriodic == true)
     self.isSelf          = (self.targetUnit == "player")
+    self.manaCost        = ns.SafeNumber(spec.manaCost) or 0
     self.targetShortName = self.targetName and (ns.ShortPlayerName(self.targetName) or self.targetName) or nil
+
+    local toppedOff = nil
+    if self.targetUnit and UnitHealth and UnitHealthMax then
+        local okH, rawHP = pcall(UnitHealth, self.targetUnit)
+        local okM, rawMax = pcall(UnitHealthMax, self.targetUnit)
+        local hp = okH and ns.SafeNumber(rawHP) or nil
+        local maxHP = okM and ns.SafeNumber(rawMax) or nil
+        if hp and maxHP and maxHP > 0 then
+            toppedOff = (hp >= (maxHP - 1))
+        end
+    end
+    self.targetToppedOff = toppedOff
 end
 
 function HealEvent:IsPeriodic()
@@ -1230,6 +1274,7 @@ function HealEvent:DescribeFeed()
         icon        = self.icon,
         targetLabel = (not self.isSelf) and self.targetShortName or nil,
         isPeriodic  = self.isPeriodic,
+        manaCost    = (self.manaCost and self.manaCost > 0) and self.manaCost or nil,
     }
 end
 
@@ -1341,6 +1386,11 @@ end
 
 function HoTEvent:SpawnTickEvent(signal, now, viaOverride)
     self:AdvanceTickPhase(now, signal.unitTarget)
+    local tagMana = nil
+    if (not self.manaTagConsumed) and (self.manaCost or 0) > 0 and (not self.hasDirectHit) then
+        self.manaTagConsumed = true
+        tagMana = self.manaCost
+    end
     local via = viaOverride or (self.isChannel and "heal_channel" or "hot_tick")
     return HealEvent:New({
         timestamp      = now,
@@ -1360,6 +1410,7 @@ function HoTEvent:SpawnTickEvent(signal, now, viaOverride)
         amount         = signal.amount,
         isCrit         = signal.isCrit,
         isPeriodic     = true,
+        manaCost       = tagMana,
         auraInstanceID = self.auraInstanceID,
         causeEventID   = self.id,
         via            = via,
@@ -1665,4 +1716,44 @@ function ProcEvent:DescribeFeed()
         icon    = self.icon,
         subText = self.subText,
     }
+end
+
+--------------------------------------------------------------------------------
+-- ResourceEvent: Extensible power flow event (Mana/Rage/Energy/Focus SPEND | GAIN)
+-- Powers post-combat mana efficiency & serves as the domain stream for future
+-- Mana-Flow / Resource-Flow feeds (`eventKinds = { "RESOURCE" }`).
+--------------------------------------------------------------------------------
+local ResourceEvent = CombatEvent:Subclass("ResourceEvent")
+ResourceEvent.kind = "RESOURCE"
+ns.ResourceEvent = ResourceEvent
+
+function ResourceEvent:Init(spec)
+    CombatEvent.Init(self, spec)
+    self.powerType      = ns.SafeNumber(spec.powerType) or 0 -- 0 = Enum.PowerType.Mana
+    self.direction      = (spec.direction == "GAIN") and "GAIN" or "SPEND"
+    self.amount         = ns.SafeNumber(spec.amount) or 0
+    self.costPerSec     = ns.SafeNumber(spec.costPerSec) or 0
+    self.isChannel      = (spec.isChannel == true)
+    self.isFreeProc     = (spec.isFreeProc == true)
+    self.linkedChannel  = spec.linkedChannel
+end
+
+function ResourceEvent:ResolveFinalAmount(endTimeFallback)
+    if self.isFreeProc then
+        return 0
+    end
+    local base = self.amount or 0
+    local cps = self.costPerSec or 0
+    if self.direction == "SPEND" and self.spellID then
+        local resolvedBase, resolvedCPS = SpellCatalog:GetSpellManaCost(self.spellID, self.spellName)
+        if resolvedBase > 0 then base = resolvedBase end
+        if resolvedCPS > 0 then cps = resolvedCPS end
+    end
+    if self.isChannel and cps > 0 then
+        local ch = self.linkedChannel
+        local stopT = (ch and (ch.stoppedAt or ch.channelStopAt or ch.expiresAt)) or endTimeFallback or self.timestamp
+        local dur = math.max(0, math.min(20, stopT - (self.timestamp or stopT)))
+        return math.floor(base + (dur * cps) + 0.5)
+    end
+    return math.floor(base + 0.5)
 end

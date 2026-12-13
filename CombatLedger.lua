@@ -18,9 +18,10 @@ local DamageEvent  = ns.DamageEvent
 local DoTTickEvent = ns.DoTTickEvent
 local HealEvent    = ns.HealEvent
 local HoTEvent     = ns.HoTEvent
-local MissEvent    = ns.MissEvent
-local AuraEvent    = ns.AuraEvent
-local ProcEvent    = ns.ProcEvent
+local MissEvent     = ns.MissEvent
+local AuraEvent     = ns.AuraEvent
+local ProcEvent     = ns.ProcEvent
+local ResourceEvent = ns.ResourceEvent
 
 local MAX_LEDGER_EVENTS          = 16000
 local MAX_GROUP_TOTAL_EVENTS     = 8000
@@ -472,21 +473,23 @@ function CombatLedger:RecordOrRefreshDoT(spec)
 
     if isChannel then
         local chanEv = DoTEvent:New({
-            timestamp    = now,
-            actorKey     = actorKey,
-            actorUnit    = spec.actorUnit or "player",
-            ownerUnit    = spec.ownerUnit or "player",
-            targetUnit   = spec.targetUnit,
-            targetName   = spec.targetName,
-            targetType   = spec.targetType or self.lastTargetType,
-            spellID      = spec.spellID,
-            spellName    = clean,
-            icon         = spec.icon,
-            school       = spec.school or meta.school,
-            meta         = meta,
-            isChannel    = true,
-            expiresAt    = spec.expiresAt,
-            causeEventID = spec.causeEventID,
+            timestamp      = now,
+            actorKey       = actorKey,
+            actorUnit      = spec.actorUnit or "player",
+            ownerUnit      = spec.ownerUnit or "player",
+            targetUnit     = spec.targetUnit,
+            targetName     = spec.targetName,
+            targetType     = spec.targetType or self.lastTargetType,
+            spellID        = spec.spellID,
+            spellName      = clean,
+            icon           = spec.icon,
+            school         = spec.school or meta.school,
+            meta           = meta,
+            isChannel      = true,
+            expiresAt      = spec.expiresAt,
+            manaCost       = spec.manaCost,
+            manaCostPerSec = spec.manaCostPerSec,
+            causeEventID   = spec.causeEventID,
         })
         self:Record(chanEv)
         return chanEv
@@ -522,6 +525,10 @@ function CombatLedger:RecordOrRefreshDoT(spec)
         local existing = byTarget[targetKey]
         if existing and existing:IsAlive(now) then
             existing:RefreshApplication(now, meta, spec.icon, spec.phaseLocked, spec.expiresAt)
+            if spec.manaCost then
+                existing.manaCost = ns.SafeNumber(spec.manaCost) or existing.manaCost
+                existing.manaTagConsumed = false
+            end
             if spec.causeEventID then
                 existing.causeEventID = spec.causeEventID
             end
@@ -548,6 +555,7 @@ function CombatLedger:RecordOrRefreshDoT(spec)
         meta         = meta,
         expiresAt    = spec.expiresAt,
         phaseLocked  = spec.phaseLocked,
+        manaCost     = spec.manaCost,
         causeEventID = spec.causeEventID,
     })
     self:Record(dotEv)
@@ -625,20 +633,22 @@ function CombatLedger:RecordOrRefreshHoT(spec)
 
     if isChannel then
         local chanEv = HoTEvent:New({
-            timestamp    = now,
-            actorKey     = "player",
-            actorUnit    = "player",
-            ownerUnit    = "player",
-            targetUnit   = spec.targetUnit,
-            targetName   = spec.targetName,
-            spellID      = spec.spellID,
-            spellName    = clean,
-            icon         = spec.icon,
-            school       = spec.school or meta.school or 2,
-            meta         = meta,
-            isChannel    = true,
-            expiresAt    = spec.expiresAt,
-            causeEventID = spec.causeEventID,
+            timestamp      = now,
+            actorKey       = "player",
+            actorUnit      = "player",
+            ownerUnit      = "player",
+            targetUnit     = spec.targetUnit,
+            targetName     = spec.targetName,
+            spellID        = spec.spellID,
+            spellName      = clean,
+            icon           = spec.icon,
+            school         = spec.school or meta.school or 2,
+            meta           = meta,
+            isChannel      = true,
+            expiresAt      = spec.expiresAt,
+            manaCost       = spec.manaCost,
+            manaCostPerSec = spec.manaCostPerSec,
+            causeEventID   = spec.causeEventID,
         })
         self:Record(chanEv)
         return chanEv
@@ -657,6 +667,10 @@ function CombatLedger:RecordOrRefreshHoT(spec)
         local existing = byTarget[targetKey]
         if existing and existing:IsAlive(now) then
             existing:RefreshApplication(now, meta, spec.icon, spec.phaseLocked, spec.expiresAt)
+            if spec.manaCost then
+                existing.manaCost = ns.SafeNumber(spec.manaCost) or existing.manaCost
+                existing.manaTagConsumed = false
+            end
             if spec.targetUnit then existing.targetUnit = spec.targetUnit end
             if spec.targetName then existing.targetName = spec.targetName end
             if spec.causeEventID then existing.causeEventID = spec.causeEventID end
@@ -679,6 +693,7 @@ function CombatLedger:RecordOrRefreshHoT(spec)
         meta         = meta,
         expiresAt    = spec.expiresAt,
         phaseLocked  = spec.phaseLocked,
+        manaCost     = spec.manaCost,
         causeEventID = spec.causeEventID,
     })
     self:Record(hotEv)
@@ -1520,4 +1535,138 @@ function CombatLedger:AllocateDamageTotals(actorKey, damageEntries)
         unmapped  = unmappedPseudoEvents,
     }
     return allocatedEvents, unmappedPseudoEvents
+end
+
+-- Enriches post-combat damage & heal entries with unlocked mana spent & overhealing telemetry
+function CombatLedger:EnrichPostCombatManaAndOverheal(damageEntries, healEntries, endTimeOverride)
+    local t0 = (self.startTime and self.startTime > 0) and (self.startTime - 1.5) or 0
+    local t1 = (endTimeOverride and endTimeOverride > 0) and endTimeOverride
+        or ((self.endTime and self.endTime > 0) and self.endTime or GetTime())
+
+    local manaByCanon = {}
+    local healEventsByCanon = {}
+
+    for i = 1, #self.events do
+        local ev = self.events[i]
+        if ev:BelongsToLocalPlayer() and (ev.timestamp or 0) >= t0 and (ev.timestamp or 0) <= (t1 + 0.5) then
+            if ev.kind == "RESOURCE" and ev.powerType == 0 and ev.direction == "SPEND" then
+                local amt = ev:ResolveFinalAmount(t1)
+                if amt > 0 and ev.canonicalName then
+                    manaByCanon[ev.canonicalName] = (manaByCanon[ev.canonicalName] or 0) + amt
+                end
+            elseif ev.kind == "HEAL" and ev.canonicalName then
+                local list = healEventsByCanon[ev.canonicalName]
+                if not list then
+                    list = {}
+                    healEventsByCanon[ev.canonicalName] = list
+                end
+                list[#list + 1] = ev
+            end
+        end
+    end
+
+    local dmgCanons = {}
+    for i = 1, #(damageEntries or {}) do
+        local de = damageEntries[i]
+        dmgCanons[CanonicalSpellName(de.name)] = de
+    end
+    local healCanons = {}
+    for i = 1, #(healEntries or {}) do
+        local he = healEntries[i]
+        healCanons[CanonicalSpellName(he.name)] = he
+    end
+
+    local dmgManaTotal = 0
+    for i = 1, #(damageEntries or {}) do
+        local de = damageEntries[i]
+        local canon = CanonicalSpellName(de.name)
+        local m = manaByCanon[canon] or 0
+        if m > 0 and healCanons[canon] then
+            local dTot = de.total or 0
+            local hTot = healCanons[canon].total or 0
+            local combined = dTot + hTot
+            m = (combined > 0) and math.floor(m * (dTot / combined) + 0.5) or math.floor(m * 0.5 + 0.5)
+        end
+        de.manaSpent = m
+        dmgManaTotal = dmgManaTotal + m
+    end
+
+    local healManaTotal = 0
+    local overhealTotal = 0
+    local wastedManaTotal = 0
+
+    for i = 1, #(healEntries or {}) do
+        local he = healEntries[i]
+        local canon = CanonicalSpellName(he.name)
+        local m = manaByCanon[canon] or 0
+        if m > 0 and dmgCanons[canon] then
+            local dTot = dmgCanons[canon].total or 0
+            local hTot = he.total or 0
+            local combined = dTot + hTot
+            m = (combined > 0) and math.floor(m * (hTot / combined) + 0.5) or math.floor(m * 0.5 + 0.5)
+        elseif m == 0 and he.spellID then
+            local fallbackCost = SpellCatalog:GetSpellManaCost(he.spellID, he.name)
+            local observed = healEventsByCanon[canon]
+            if fallbackCost > 0 and observed and #observed > 0 then
+                local _, hMeta = SpellCatalog:ClassifyHeal(he.name, he.spellID)
+                if not (hMeta and (hMeta.isHoT or hMeta.isAoE)) then
+                    m = fallbackCost * #observed
+                else
+                    m = fallbackCost
+                end
+            end
+        end
+        he.manaSpent = m
+        healManaTotal = healManaTotal + m
+
+        local effHeal = he.total or 0
+        local overheal = math.floor((ns.SafeNumber(he.overheal) or 0) + 0.5)
+        if overheal <= 0 and he.spellID then
+            local observed = healEventsByCanon[canon]
+            if observed and #observed > 0 then
+                local anyToppedOrUnknown = false
+                for j = 1, #observed do
+                    if observed[j].targetToppedOff ~= false then
+                        anyToppedOrUnknown = true
+                        break
+                    end
+                end
+                if anyToppedOrUnknown then
+                    local parsed = SpellCatalog:GetTooltipHealAverages(he.spellID, he.name)
+                    if parsed then
+                        local estRaw = 0
+                        for j = 1, #observed do
+                            local oEv = observed[j]
+                            local baseVal = oEv.isPeriodic and (parsed.tickAvg or parsed.directAvg) or (parsed.directAvg or parsed.tickAvg)
+                            if baseVal and baseVal > 0 then
+                                estRaw = estRaw + (baseVal * (oEv.isCrit and 1.5 or 1.0))
+                            end
+                        end
+                        if estRaw > (effHeal + 1) then
+                            overheal = math.floor(estRaw - effHeal + 0.5)
+                            he.overhealEstimated = true
+                        end
+                    end
+                end
+            end
+        end
+
+        he.overheal = math.max(0, overheal)
+        he.rawTotal = effHeal + he.overheal
+        he.overhealPct = (he.rawTotal > 0) and ((he.overheal / he.rawTotal) * 100) or 0
+        he.wastedMana = (m > 0 and he.rawTotal > 0 and he.overheal > 0)
+            and math.floor((m * (he.overheal / he.rawTotal)) + 0.5)
+            or 0
+
+        overhealTotal = overhealTotal + he.overheal
+        wastedManaTotal = wastedManaTotal + he.wastedMana
+    end
+
+    return {
+        dmgManaTotal    = dmgManaTotal,
+        healManaTotal   = healManaTotal,
+        totalManaSpent  = dmgManaTotal + healManaTotal,
+        overhealTotal   = overhealTotal,
+        wastedManaTotal = wastedManaTotal,
+    }
 end

@@ -270,6 +270,10 @@ function NativeMeterBridgeClass:ResolveNativeHealSpells(combatSpells)
             local sid = ns.SafeNumber(sp.spellID)
             local total = ns.SafeNumber(sp.totalAmount)
             if sid and total and total > 0 then
+                local rawOverheal = ns.SafeNumber(sp.overkillAmount)
+                    or ns.SafeNumber(sp.overhealAmount)
+                    or ns.SafeNumber(sp.overhealing)
+                    or 0
                 local rawName, icon = ns.GetSpellInfoSafe(sid)
                 if rawName then
                     local cleanName = CleanSpellName(rawName) or rawName
@@ -278,13 +282,17 @@ function NativeMeterBridgeClass:ResolveNativeHealSpells(combatSpells)
                     local bucket = byName[cleanName]
                     if not bucket then
                         byName[cleanName] = {
-                            name  = cleanName,
-                            icon  = cleanIcon,
-                            total = total,
+                            name     = cleanName,
+                            spellID  = sid,
+                            icon     = cleanIcon,
+                            total    = total,
+                            overheal = math.max(0, rawOverheal),
                         }
                     else
                         bucket.total = bucket.total + total
+                        bucket.overheal = (bucket.overheal or 0) + math.max(0, rawOverheal)
                         if not bucket.icon and cleanIcon then bucket.icon = cleanIcon end
+                        if not bucket.spellID then bucket.spellID = sid end
                     end
                 end
             end

@@ -71,6 +71,15 @@ SpellCatalogClass.STACK_CONSUMING_PROCS = {
     ["Serendipity"]      = true,
 }
 
+-- Procs / buffs that reduce the next mana-spending spell's mana cost to 0
+SpellCatalogClass.FREE_CAST_PROC_AURAS = {
+    ["Clearcasting"]       = true,
+    ["Omen of Clarity"]    = true,
+    ["Inner Focus"]        = true,
+    ["Focused Casting"]    = true,
+    ["Shadow Trance"]      = true,
+}
+
 SpellCatalogClass.REACTIVE_SPELL_NAMES = {
     "Mongoose Bite",
     "Counterattack",
@@ -833,7 +842,128 @@ local DESC_SCHOOL_KEYWORDS = {
 }
 
 function SpellCatalogClass:Init()
-    self.spellDotDescCache = {}
+    self.spellDotDescCache  = {}
+    self.spellManaCostCache = {} -- [spellID | spellName] = { baseCost = N, costPerSec = M }
+    self.spellHealDescCache = {} -- [spellID] = { directAvg = N, tickAvg = M } | false
+end
+
+local POWER_TYPE_MANA = (Enum and Enum.PowerType and Enum.PowerType.Mana) or 0
+
+function SpellCatalogClass:GetSpellManaCost(spellID, spellName)
+    local sid = ns.SafeNumber(spellID)
+    local cleanName = spellName and (CleanSpellName(spellName) or spellName) or nil
+    local cacheKey = sid or cleanName
+    if not cacheKey then
+        return 0, 0
+    end
+
+    local queryArg = sid or cleanName
+    local costs = nil
+    if C_Spell and C_Spell.GetSpellPowerCost then
+        local ok, res = pcall(C_Spell.GetSpellPowerCost, queryArg)
+        if ok and not ns.IsSecret(res) and type(res) == "table" then
+            costs = res
+        end
+    elseif GetSpellPowerCost then
+        local ok, res = pcall(GetSpellPowerCost, queryArg)
+        if ok and not ns.IsSecret(res) and type(res) == "table" then
+            costs = res
+        end
+    end
+
+    if costs then
+        local baseCost = 0
+        local costPerSec = 0
+        local sawSecret = false
+        for i = 1, #costs do
+            local info = costs[i]
+            if ns.IsSecret(info) then
+                sawSecret = true
+                break
+            elseif type(info) == "table" then
+                if ns.IsSecret(info.type) or ns.IsSecret(info.cost) or ns.IsSecret(info.minCost) or ns.IsSecret(info.costPerSec) then
+                    sawSecret = true
+                    break
+                end
+                local pType = ns.SafeNumber(info.type)
+                local pName = ns.SafeString(info.name)
+                if pType == POWER_TYPE_MANA or pName == "MANA" then
+                    local c = ns.SafeNumber(info.cost) or 0
+                    local mc = ns.SafeNumber(info.minCost) or 0
+                    local cps = ns.SafeNumber(info.costPerSec) or 0
+                    baseCost = baseCost + math.max(c, mc)
+                    costPerSec = costPerSec + math.max(0, cps)
+                end
+            end
+        end
+        if not sawSecret then
+            local entry = { baseCost = baseCost, costPerSec = costPerSec }
+            self.spellManaCostCache[cacheKey] = entry
+            if sid and cleanName and not self.spellManaCostCache[cleanName] then
+                self.spellManaCostCache[cleanName] = entry
+            end
+            return baseCost, costPerSec
+        end
+    end
+
+    local cached = self.spellManaCostCache[cacheKey] or (cleanName and self.spellManaCostCache[cleanName])
+    if cached then
+        return cached.baseCost or 0, cached.costPerSec or 0
+    end
+    return 0, 0
+end
+
+function SpellCatalogClass:GetTooltipHealAverages(spellID, spellName)
+    local sid = ns.SafeNumber(spellID)
+    if not sid then return nil end
+    local cached = self.spellHealDescCache[sid]
+    if cached ~= nil then
+        return cached ~= false and cached or nil
+    end
+    if not C_Spell or not C_Spell.GetSpellDescription then
+        return nil
+    end
+    local ok, rawDesc = pcall(C_Spell.GetSpellDescription, sid)
+    local desc = ok and ns.SafeString(rawDesc) or nil
+    if not desc or desc == "" then
+        return nil
+    end
+
+    local clean = desc:gsub(",", "")
+    local low = clean:lower()
+    local _, hMeta = self:ClassifyHeal(spellName, sid)
+
+    local directAvg = nil
+    local loStr, hiStr = low:match("heals? .-for (%d+) to (%d+)")
+    if loStr and hiStr then
+        directAvg = (tonumber(loStr) + tonumber(hiStr)) * 0.5
+    else
+        local flatStr = low:match("heals? .-for (%d+)")
+        if flatStr and not low:find("for " .. flatStr .. ".-over %d+") then
+            directAvg = tonumber(flatStr)
+        end
+    end
+
+    local tickAvg = nil
+    local hotTotStr, hotDurStr = low:match("(%d+)[^%.]-over (%d+)%s*sec")
+    if hotTotStr and hotDurStr then
+        local hotTot = tonumber(hotTotStr)
+        local hotDur = tonumber(hotDurStr)
+        local period = (hMeta and hMeta.period) or 3.0
+        local nTicks = math.max(1, math.floor((hotDur / math.max(0.5, period)) + 0.5))
+        tickAvg = hotTot / nTicks
+    elseif hMeta and hMeta.isHoT and not hMeta.hasDirectHit and directAvg then
+        tickAvg = directAvg
+        directAvg = nil
+    end
+
+    if not directAvg and not tickAvg then
+        self.spellHealDescCache[sid] = false
+        return nil
+    end
+    local parsed = { directAvg = directAvg, tickAvg = tickAvg }
+    self.spellHealDescCache[sid] = parsed
+    return parsed
 end
 
 -- Physical-delivered non-damaging shots/strikes that CAN be dodged/blocked/missed (unlike pure spell marks)

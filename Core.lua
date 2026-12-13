@@ -80,6 +80,10 @@ ns.DEFAULTS = {
     showDamageFeed = true,
     showDotFeed = true,
     showCooldownFeed = true,
+    feedShowManaCost = false,   -- show (-145 MP) mana cost tag on mana-spending hits/heals in live feed
+    dotShowManaCost = false,    -- show (-145 MP) mana cost tag on mana-spending DoTs in live DoT feed
+    showManaEfficiency = true,  -- show mana efficiency & overhealing in post-combat Summary & Timeline
+    manaEfficiencyMode = "COST_PER_OUTPUT", -- "COST_PER_OUTPUT" (MP/Dmg, MP/HP) or "OUTPUT_PER_MANA" (Dmg/MP, HP/MP)
     dotHoldTime = 6.5,          -- seconds after last tick before fading out
     showBuffImpact = true,      -- estimate buff damage contributions in summaries & timelines
     showMinimapButton = true,
@@ -115,6 +119,7 @@ ns.DEFAULTS = {
     width = 220,
     height = 220,
     bgAlpha = 0, -- 0 = completely transparent & borderless
+    bgStyle = "GRADIENT", -- "SOLID", "GRADIENT", or "ROW_GRADIENT"
 
     -- Independent DoT Feed Position & Layout
     dotPoint = "CENTER",
@@ -124,6 +129,7 @@ ns.DEFAULTS = {
     dotWidth = 176,
     dotHeight = 180,
     dotBgAlpha = 0,
+    dotBgStyle = "GRADIENT", -- "SOLID", "GRADIENT", or "ROW_GRADIENT"
     dotDirection = "UP",   -- "UP" or "DOWN"
     dotAlign = "LEFT",     -- "LEFT", "CENTER", "RIGHT"
 
@@ -165,6 +171,7 @@ ns.DEFAULTS = {
     cdScrollSpeed = 44,      -- pixels per second
     cdFadeTime = 0.60,       -- fade-out seconds near end of travel
     cdBgAlpha = 0,
+    cdBgStyle = "GRADIENT",  -- "SOLID", "GRADIENT", or "ROW_GRADIENT"
 
     -- Scroll Motion
     direction = "UP",      -- "UP" or "DOWN"
@@ -347,6 +354,42 @@ function ns.FormatIconTag(icon, size)
     if not clean then return "" end
     local sz = size or 12
     return string.format("|T%s:%d:%d:0:0:64:64:5:59:5:59|t ", tostring(clean), sz, sz)
+end
+
+ns.MANA_EFFICIENCY_MODE_OPTIONS = {
+    { value = "COST_PER_OUTPUT", label = "Mana Cost (MP/Dmg, MP/HP)" },
+    { value = "OUTPUT_PER_MANA", label = "Output per Mana (Dmg/MP, HP/MP)" },
+}
+
+ns.FEED_BG_STYLE_OPTIONS = {
+    { value = "GRADIENT",     label = "Soft Gradient" },
+    { value = "ROW_GRADIENT", label = "Row Gradient" },
+    { value = "SOLID",        label = "Solid Box" },
+}
+
+function ns.FormatManaEfficiency(outputAmount, manaSpent, isHeal, compact)
+    local outVal = ns.SafeNumber(outputAmount) or 0
+    local manaVal = ns.SafeNumber(manaSpent) or 0
+    if outVal <= 0 or manaVal <= 0 then
+        return nil
+    end
+    local mode = (ns.db and ns.db.manaEfficiencyMode) or "COST_PER_OUTPUT"
+    local unitLbl = isHeal and "HP" or "Dmg"
+    if mode == "OUTPUT_PER_MANA" then
+        local ratio = outVal / manaVal
+        local fmt = (ratio >= 10) and "%.1f" or "%.2f"
+        if compact then
+            return string.format(fmt .. "/MP", ratio)
+        end
+        return string.format(fmt .. " %s/MP", ratio, unitLbl)
+    else
+        local ratio = manaVal / outVal
+        local fmt = (ratio >= 10) and "%.1f" or "%.2f"
+        if compact then
+            return string.format(fmt .. " MP/%s", ratio, isHeal and "h" or "d")
+        end
+        return string.format(fmt .. " MP/%s", ratio, unitLbl)
+    end
 end
 
 function ns.ColorToHex(col)

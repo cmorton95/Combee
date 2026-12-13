@@ -24,6 +24,7 @@ local CombatSignal        = ns.CombatSignal
 local CastEvent           = ns.CastEvent
 local MissEvent           = ns.MissEvent
 local AuraEvent           = ns.AuraEvent
+local ResourceEvent       = ns.ResourceEvent
 local CombatLedger        = ns.CombatLedger
 local ActorCombatState    = ns.ActorCombatState
 local PlayerCombatState   = ns.PlayerCombatState
@@ -787,6 +788,12 @@ function CombatControllerClass:HandleActorChannelStart(actor, rawSpellID, now)
         end
         if not name then return end
 
+        local isFreeCast = self:HasActivePlayerFreeCastProc(now)
+        local rawBaseMana, rawManaPerSec = SpellCatalog:GetSpellManaCost(sid, name)
+        local chanBaseMana = isFreeCast and 0 or rawBaseMana
+        local chanManaPerSec = isFreeCast and 0 or rawManaPerSec
+        local recordedChanEv = nil
+
         local isHeal, healMeta = SpellCatalog:ClassifyHeal(name, sid)
         if isHeal and healMeta and (healMeta.isChannel or healMeta.isHoT) then
             local hTargetName = healMeta.isSelfOnly and ns.SafeUnitName("player")
@@ -798,19 +805,39 @@ function CombatControllerClass:HandleActorChannelStart(actor, rawSpellID, now)
                 or self:ResolveFriendlyUnitByName(hTargetName)
                 or "player"
             local hDur = (healMeta.duration or 8.5)
-            self.ledger:RecordOrRefreshHoT({
-                timestamp  = now,
-                targetUnit = hTargetUnit,
-                targetName = hTargetName,
-                spellID    = sid,
-                spellName  = CleanSpellName(name),
-                icon       = icon,
-                school     = healMeta.school or 2,
-                meta       = healMeta,
-                isChannel  = true,
-                expiresAt  = endTime or (now + hDur),
+            recordedChanEv = self.ledger:RecordOrRefreshHoT({
+                timestamp      = now,
+                targetUnit     = hTargetUnit,
+                targetName     = hTargetName,
+                spellID        = sid,
+                spellName      = CleanSpellName(name),
+                icon           = icon,
+                school         = healMeta.school or 2,
+                meta           = healMeta,
+                isChannel      = true,
+                manaCost       = chanBaseMana,
+                manaCostPerSec = chanManaPerSec,
+                expiresAt      = endTime or (now + hDur),
             })
             if SpellCatalog:IsNonDamaging(name) then
+                if sid and (rawBaseMana > 0 or rawManaPerSec > 0) then
+                    self:RecordAndDispatch(ResourceEvent:New({
+                        timestamp     = now,
+                        actorKey      = "player",
+                        actorUnit     = "player",
+                        spellID       = sid,
+                        spellName     = CleanSpellName(name),
+                        icon          = icon,
+                        powerType     = 0,
+                        direction     = "SPEND",
+                        amount        = chanBaseMana,
+                        costPerSec    = chanManaPerSec,
+                        isChannel     = true,
+                        isFreeProc    = isFreeCast,
+                        linkedChannel = recordedChanEv,
+                        causeEventID  = recordedChanEv and recordedChanEv.id or nil,
+                    }))
+                end
                 return
             end
         end
@@ -821,17 +848,37 @@ function CombatControllerClass:HandleActorChannelStart(actor, rawSpellID, now)
         local dur = (meta and meta.duration) or 3.5
 
         local chanEv = self.ledger:RecordOrRefreshDoT({
-            timestamp = now,
-            actorKey  = actor.actorKey,
-            actorUnit = actor.unit,
-            spellID   = sid,
-            spellName = CleanSpellName(name),
-            icon      = icon,
-            school    = school,
-            meta      = { school = school, period = period, duration = dur, isChannel = true },
-            isChannel = true,
-            expiresAt = endTime or (now + dur),
+            timestamp      = now,
+            actorKey       = actor.actorKey,
+            actorUnit      = actor.unit,
+            spellID        = sid,
+            spellName      = CleanSpellName(name),
+            icon           = icon,
+            school         = school,
+            meta           = { school = school, period = period, duration = dur, isChannel = true },
+            isChannel      = true,
+            manaCost       = chanBaseMana,
+            manaCostPerSec = chanManaPerSec,
+            expiresAt      = endTime or (now + dur),
         })
+        if sid and (rawBaseMana > 0 or rawManaPerSec > 0) then
+            self:RecordAndDispatch(ResourceEvent:New({
+                timestamp     = now,
+                actorKey      = "player",
+                actorUnit     = "player",
+                spellID       = sid,
+                spellName     = CleanSpellName(name),
+                icon          = icon,
+                powerType     = 0,
+                direction     = "SPEND",
+                amount        = chanBaseMana,
+                costPerSec    = chanManaPerSec,
+                isChannel     = true,
+                isFreeProc    = isFreeCast,
+                linkedChannel = chanEv or recordedChanEv,
+                causeEventID  = chanEv and chanEv.id or nil,
+            }))
+        end
         if chanEv then
             ns.Debug("CHANNEL_START: %s school=%s period=%.1fs", chanEv.spellName, tostring(school), period)
         end
@@ -919,6 +966,50 @@ function CombatControllerClass:HandleGroupSpellSucceeded(actor, rawSpellID, sid,
     }))
 end
 
+function CombatControllerClass:HasActivePlayerFreeCastProc(now)
+    local byPlayer = self.ledger and self.ledger.activeBuffs and self.ledger.activeBuffs["player"]
+    if byPlayer then
+        for procName in pairs(SpellCatalog.FREE_CAST_PROC_AURAS) do
+            local auraEv = byPlayer[procName]
+            if auraEv and auraEv:IsActiveAt(now) then
+                return true
+            end
+        end
+    end
+    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+        for i = 1, 40 do
+            local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+            if not ok or ns.IsSecret(aura) or not aura then break end
+            local aName = ns.SafeString(aura.name)
+            if aName and SpellCatalog.FREE_CAST_PROC_AURAS[aName] then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function CombatControllerClass:RecordPlayerManaSpend(sid, spellName, icon, manaCost, isFreeProc, causeID, now)
+    if not sid then return end
+    local rawCost = SpellCatalog:GetSpellManaCost(sid, spellName)
+    if (manaCost or 0) <= 0 and rawCost <= 0 then
+        return
+    end
+    self:RecordAndDispatch(ResourceEvent:New({
+        timestamp    = now,
+        actorKey     = "player",
+        actorUnit    = "player",
+        spellID      = sid,
+        spellName    = CleanSpellName(spellName) or spellName,
+        icon         = icon,
+        powerType    = 0,
+        direction    = "SPEND",
+        amount       = isFreeProc and 0 or (manaCost or rawCost),
+        isFreeProc   = isFreeProc,
+        causeEventID = causeID,
+    }))
+end
+
 function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, now)
     if not sid then return end
     self:DispatchLifecycle("OnPlayerSpellSucceeded", sid, now)
@@ -958,6 +1049,11 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
     if SpellCatalog.IGNORED_PROC_CASTS[name] then return end
     if actor:UpdateStandingBuffFromCast(name, icon, self.ledger, now) then return end
 
+    local isFreeCast = (not manual) or self:HasActivePlayerFreeCastProc(now)
+    local rawManaCost = SpellCatalog:GetSpellManaCost(sid, name)
+    local effectiveManaCost = isFreeCast and 0 or rawManaCost
+    local recordedManaSpend = false
+
     local isHeal, healMeta = SpellCatalog:ClassifyHeal(name, sid)
     if isHeal and healMeta and (not healMeta.isSelfLeech) then
         local cleanHeal = CleanSpellName(name) or name
@@ -970,8 +1066,9 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
             or (healMeta.isPetTarget and "pet")
             or self:ResolveFriendlyUnitByName(hTargetName)
             or "player"
+        local healCastEv = nil
         if (not healMeta.isHoT) or healMeta.hasDirectHit then
-            self.ledger:Record(CastEvent:New({
+            healCastEv = self.ledger:Record(CastEvent:New({
                 timestamp        = now,
                 actorKey         = "player",
                 actorUnit        = "player",
@@ -987,11 +1084,13 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
                 isAoE            = (healMeta.isAoE == true),
                 isPetTarget      = (healMeta.isPetTarget == true),
                 isSelfOnly       = (healMeta.isSelfOnly == true),
+                manaCost         = effectiveManaCost,
+                isFreeProc       = isFreeCast,
                 expectsDirectHit = true,
             }))
         end
         if healMeta.isHoT and (not healMeta.isChannel) then
-            self.ledger:RecordOrRefreshHoT({
+            local hotEv = self.ledger:RecordOrRefreshHoT({
                 timestamp  = now,
                 targetUnit = hTargetUnit,
                 targetName = hTargetName,
@@ -999,8 +1098,16 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
                 spellName  = cleanHeal,
                 icon       = icon,
                 school     = healMeta.school or 2,
+                manaCost   = (not healMeta.hasDirectHit) and effectiveManaCost or 0,
                 meta       = healMeta,
             })
+            if not healCastEv then
+                healCastEv = hotEv
+            end
+        end
+        if manual and not healMeta.isChannel then
+            self:RecordPlayerManaSpend(sid, cleanHeal, icon, effectiveManaCost, isFreeCast, healCastEv and healCastEv.id or nil, now)
+            recordedManaSpend = true
         end
         if SpellCatalog:IsNonDamaging(name) then
             return
@@ -1010,7 +1117,7 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
     self:TryActivateSelfBuffFromCast(actor, sid, name, icon, now)
 
     if SpellCatalog.NEXT_MELEE_SPELLS[name] then
-        self:RecordAndDispatch(CastEvent:New({
+        local nmCast = self:RecordAndDispatch(CastEvent:New({
             timestamp        = now,
             actorKey         = "player",
             actorUnit        = "player",
@@ -1021,8 +1128,13 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
             isManual         = manual,
             castDuration     = castDur,
             isNextMelee      = true,
+            manaCost         = effectiveManaCost,
+            isFreeProc       = isFreeCast,
             expectsDirectHit = true,
         }))
+        if manual and not recordedManaSpend then
+            self:RecordPlayerManaSpend(sid, name, icon, effectiveManaCost, isFreeCast, nmCast and nmCast.id or nil, now)
+        end
         ns.Debug("SPELL_SUCCEEDED next-melee armed: id=%d name=%s", sid, name)
         return
     end
@@ -1049,6 +1161,8 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
                     isManual         = manual,
                     castDuration     = castDur,
                     isAoE            = SpellCatalog:IsAoEDirectSpell(name),
+                    manaCost         = expectsDirect and effectiveManaCost or 0,
+                    isFreeProc       = isFreeCast,
                     expectsDirectHit = expectsDirect,
                 })
                 self:RecordAndDispatch(recordedCast)
@@ -1064,11 +1178,16 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
                     spellName    = clean,
                     icon         = icon,
                     school       = dotSchool,
+                    manaCost     = (not expectsDirect) and effectiveManaCost or 0,
                     meta         = dotMeta or { school = dotSchool, period = 3.0, duration = 20 },
                     causeEventID = recordedCast.id,
                 })
                 if expectsDirect and dotEv then
                     recordedCast.linkedDotEvent = dotEv
+                end
+                if manual and not recordedManaSpend then
+                    self:RecordPlayerManaSpend(sid, clean, icon, effectiveManaCost, isFreeCast, recordedCast.id, now)
+                    recordedManaSpend = true
                 end
                 self.attribution:InvalidateSchoolAuraScan(dotSchool)
             end
@@ -1084,9 +1203,15 @@ function CombatControllerClass:HandleLocalSpellSucceeded(actor, sid, castDur, no
                 isManual         = manual,
                 castDuration     = castDur,
                 isAoE            = SpellCatalog:IsAoEDirectSpell(name),
+                manaCost         = effectiveManaCost,
+                isFreeProc       = isFreeCast,
                 expectsDirectHit = true,
             })
             self:RecordAndDispatch(recordedCast)
+            if manual and not recordedManaSpend then
+                self:RecordPlayerManaSpend(sid, name, icon, effectiveManaCost, isFreeCast, recordedCast.id, now)
+                recordedManaSpend = true
+            end
         end
     else
         -- Non-damaging harmful CC / traps (e.g. Freezing Trap, Frost Trap, Concussive Shot,
@@ -1738,6 +1863,23 @@ function CombatControllerClass:FinalizeCombatSession(isRapidRecombatFlush)
         phaseEntries, phaseTotal = self.meterBridge:ComputeDeltaSpells(entries, prevPhase.entries)
     end
 
+    local endTimeForMana = (self.ledger.endTime > 0) and self.ledger.endTime or GetTime()
+    local manaStats = nil
+    if hasLocalActivity then
+        manaStats = self.ledger:EnrichPostCombatManaAndOverheal(phaseEntries, healEntries, endTimeForMana)
+        if phaseEntries ~= entries then
+            for i = 1, #phaseEntries do
+                local pe = phaseEntries[i]
+                for j = 1, #entries do
+                    if entries[j].name == pe.name then
+                        entries[j].manaSpent = pe.manaSpent
+                        break
+                    end
+                end
+            end
+        end
+    end
+
     local buffEntries = {}
     local timelineSnapshot = nil
     if hasLocalActivity then
@@ -1745,7 +1887,7 @@ function CombatControllerClass:FinalizeCombatSession(isRapidRecombatFlush)
             buffEntries = ns.BuffImpact:CalculatePlayerContributions(self.ledger, phaseEntries, phaseTotal)
         end
         if ns.TimelineBuilder and (phaseTotal > 0 or healTotal > 0 or missCount > 0 or prevPhase ~= nil or not ns.TimelineBuilder:GetLastSnapshot()) then
-            timelineSnapshot = ns.TimelineBuilder:BuildLocalSnapshot(self.ledger, phaseEntries, phaseTotal, procEntries, buffEntries, healEntries, healTotal)
+            timelineSnapshot = ns.TimelineBuilder:BuildLocalSnapshot(self.ledger, phaseEntries, phaseTotal, procEntries, buffEntries, healEntries, healTotal, manaStats)
         end
     end
 
@@ -1759,6 +1901,7 @@ function CombatControllerClass:FinalizeCombatSession(isRapidRecombatFlush)
         grandTotal        = grandTotal,
         healEntries       = healEntries,
         healTotal         = healTotal,
+        manaStats         = manaStats,
         procEntries       = procEntries,
         totalProcs        = totalProcs,
         buffEntries       = buffEntries,
@@ -2307,6 +2450,7 @@ ns.RegisterService({
         "MissEvent",
         "AuraEvent",
         "ProcEvent",
+        "ResourceEvent",
         "CombatLedger",
         "ActorCombatState",
         "PlayerCombatState",
