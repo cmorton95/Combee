@@ -357,7 +357,7 @@ end
 --------------------------------------------------------------------------------
 -- Local Player Exact Timeline Snapshot (Queries CombatLedger)
 --------------------------------------------------------------------------------
-function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
+function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTotal, procEntries, buffEntries, healEntries, healTotal, manaStats)
     local t0, t1, duration = ledger:GetEffectiveBounds("player")
 
     local allocatedEvents = ledger:AllocateDamageTotals("player", damageEntries or {})
@@ -422,11 +422,12 @@ function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTot
             table.sort(hits, SortTimelineHits)
         end
         damageTracks[#damageTracks + 1] = {
-            name   = e.name,
-            icon   = e.icon,
-            total  = e.total or 0,
-            school = e.school or 1,
-            hits   = hits,
+            name      = e.name,
+            icon      = e.icon,
+            total     = e.total or 0,
+            school    = e.school or 1,
+            manaSpent = ns.SafeNumber(e.manaSpent) or 0,
+            hits      = hits,
         }
     end
 
@@ -503,10 +504,15 @@ function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTot
             end
         end
         healTracks[#healTracks + 1] = {
-            name  = he.name,
-            icon  = he.icon,
-            total = tot,
-            hits  = hits,
+            name              = he.name,
+            icon              = he.icon,
+            total             = tot,
+            manaSpent         = ns.SafeNumber(he.manaSpent) or 0,
+            overheal          = ns.SafeNumber(he.overheal) or 0,
+            overhealPct       = ns.SafeNumber(he.overhealPct) or 0,
+            wastedMana        = ns.SafeNumber(he.wastedMana) or 0,
+            overhealEstimated = (he.overhealEstimated == true) or nil,
+            hits              = hits,
         }
     end
 
@@ -525,6 +531,7 @@ function TimelineBuilderClass:BuildLocalSnapshot(ledger, damageEntries, grandTot
         duration     = duration,
         grandTotal   = grandTotal or 0,
         healTotal    = healTotal or 0,
+        manaStats    = manaStats,
         damageTracks = damageTracks,
         healTracks   = healTracks,
         buffTracks   = buffTracks,

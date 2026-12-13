@@ -791,9 +791,78 @@ function TimelineWindow:RefreshColors()
     self.tracksView:InvalidateColors()
     self.graphView:InvalidateColors()
     self:UpdateLegendText()
+    self:RefreshStatsBar()
     if self.state.currentData and self.ui.win:IsShown() then
         self:RenderViewport()
     end
+end
+
+function TimelineWindow:RefreshStatsBar()
+    local data = self.state.currentData
+    if not data or not self.ui.statsFS then return end
+    local dur     = math.max(1.0, data.duration or 1.0)
+    local total   = data.grandTotal or 0
+    local dps     = ns.RoundTenth(total / dur)
+    local hTotal  = data.healTotal or 0
+    local dimHex  = ns.ColorToHex(ns.GetTheme().dim)
+    local showEff = not (ns.db and ns.db.showManaEfficiency == false)
+    local mStats  = data.manaStats
+
+    local dmgMana = mStats and ns.SafeNumber(mStats.dmgManaTotal) or nil
+    if not dmgMana and data.damageTracks then
+        dmgMana = 0
+        for i = 1, #data.damageTracks do
+            dmgMana = dmgMana + (ns.SafeNumber(data.damageTracks[i].manaSpent) or 0)
+        end
+    end
+    local dmgEffPart = ""
+    if showEff and dmgMana and dmgMana > 0 and total > 0 then
+        local eff = ns.FormatManaEfficiency(total, dmgMana, false, false)
+        if eff then
+            dmgEffPart = " • |cff7fc8ff" .. eff .. "|r"
+        end
+    end
+
+    local healPart = ""
+    if hTotal > 0 then
+        local hps = ns.RoundTenth(hTotal / dur)
+        local hExtra = ""
+        if showEff then
+            local hMana = mStats and ns.SafeNumber(mStats.healManaTotal) or nil
+            local ohTot = mStats and ns.SafeNumber(mStats.overhealTotal) or nil
+            local wMana = mStats and ns.SafeNumber(mStats.wastedManaTotal) or nil
+            if (not hMana or not ohTot or not wMana) and data.healTracks then
+                hMana, ohTot, wMana = 0, 0, 0
+                for i = 1, #data.healTracks do
+                    local ht = data.healTracks[i]
+                    hMana = hMana + (ns.SafeNumber(ht.manaSpent) or 0)
+                    ohTot = ohTot + (ns.SafeNumber(ht.overheal) or 0)
+                    wMana = wMana + (ns.SafeNumber(ht.wastedMana) or 0)
+                end
+            end
+            if (ohTot or 0) > 0 then
+                local ohPct = math.floor(((ohTot / (hTotal + ohTot)) * 100) + 0.5)
+                local lostTxt = ((wMana or 0) > 0) and (", -" .. (FormatNumber(wMana) or "0") .. " MP") or ""
+                hExtra = hExtra .. string.format(" • |cffe6b86a%d%% OH%s|r", ohPct, lostTxt)
+            end
+            if (hMana or 0) > 0 then
+                local hEff = ns.FormatManaEfficiency(hTotal, hMana, true, false)
+                if hEff then
+                    hExtra = hExtra .. " • |cff7fc8ff" .. hEff .. "|r"
+                end
+            end
+        end
+        healPart = string.format("   •   Healing: %s (%.1f HPS%s)", FormatNumber(hTotal) or "0", hps, hExtra)
+    end
+
+    local note = ""
+    if data.untrackedGroup then
+        note = "   •   " .. dimHex .. "(ability totals only — group size above timeline threshold)|r"
+    elseif data.limitedHits then
+        note = "   •   " .. dimHex .. "(observed casts & ~cadence — per-hit logs restricted for other players)|r"
+    end
+    self.ui.statsFS:SetText(string.format("Duration: %.1fs   •   Damage: %s (%.1f DPS%s)%s%s",
+        dur, FormatNumber(total) or "0", dps, dmgEffPart, healPart, note))
 end
 
 function TimelineWindow:Clear()
@@ -833,24 +902,7 @@ function TimelineWindow:Open(snapshot, actorLabel)
         self.graphView:SetMetricMode(st.viewMode)
     end
     self:ApplyWindowChrome()
-
-    local total  = data.grandTotal or 0
-    local dps    = ns.RoundTenth(total / dur)
-    local hTotal = data.healTotal or 0
-    local dimHex = ns.ColorToHex(ns.GetTheme().dim)
-    local healPart = ""
-    if hTotal > 0 then
-        local hps = ns.RoundTenth(hTotal / dur)
-        healPart = string.format("   •   Healing: %s (%.1f HPS)", FormatNumber(hTotal) or "0", hps)
-    end
-    local note   = ""
-    if data.untrackedGroup then
-        note = "   •   " .. dimHex .. "(ability totals only — group size above timeline threshold)|r"
-    elseif data.limitedHits then
-        note = "   •   " .. dimHex .. "(observed casts & ~cadence — per-hit logs restricted for other players)|r"
-    end
-    self.ui.statsFS:SetText(string.format("Duration: %.1fs   •   Damage: %s (%.1f DPS)%s%s",
-        dur, FormatNumber(total) or "0", dps, healPart, note))
+    self:RefreshStatsBar()
 
     -- Prebuild rows once when opening on TRACKS so maxScrollY is ready for ApplyViewLayout
     if st.viewMode == "TRACKS" then
@@ -889,7 +941,7 @@ ns.RegisterService({
         end
     end,
     onSettingsChanged = function(kind)
-        if (kind == nil or kind == "colors" or kind == "buffImpact") and ns.Timeline then
+        if (kind == nil or kind == "colors" or kind == "buffImpact" or kind == "manaEfficiency") and ns.Timeline then
             ns.Timeline:RefreshColors()
         end
     end,

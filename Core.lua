@@ -993,22 +993,29 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
     local previewTotal = showPets and 1440 or 1354
 
     local summaryEntries = {
-        { name = "Serpent Sting",   icon = icons.serpent,  total = 393, school = 8 },
-        { name = "Mongoose Bite",   icon = icons.mongoose, total = 312, school = 1 },
-        { name = "Melee",           icon = icons.melee,    total = 252, school = 1 },
-        { name = "Raptor Strike",   icon = icons.raptor,   total = 247, school = 1 },
-        { name = "Immolation Trap", icon = icons.immo,     total = 108, school = 4 },
+        { name = "Serpent Sting",   icon = icons.serpent,  total = 393, school = 8, manaSpent = 145 },
+        { name = "Mongoose Bite",   icon = icons.mongoose, total = 312, school = 1, manaSpent = 70  },
+        { name = "Melee",           icon = icons.melee,    total = 252, school = 1, manaSpent = 0   },
+        { name = "Raptor Strike",   icon = icons.raptor,   total = 247, school = 1, manaSpent = 110 },
+        { name = "Immolation Trap", icon = icons.immo,     total = 108, school = 4, manaSpent = 160 },
     }
     if showPets then
-        summaryEntries[#summaryEntries + 1] = { name = "Pet: Claw", icon = icons.pet, total = 86, school = 1 }
+        summaryEntries[#summaryEntries + 1] = { name = "Pet: Claw", icon = icons.pet, total = 86, school = 1, manaSpent = 0 }
     end
-    summaryEntries[#summaryEntries + 1] = { name = "Fiery Weapon", icon = icons.fiery, total = 42, school = 4 }
+    summaryEntries[#summaryEntries + 1] = { name = "Fiery Weapon", icon = icons.fiery, total = 42, school = 4, manaSpent = 0 }
 
     local healEntries = {
-        { name = "Mend Pet",             icon = icons.pet, total = 372 },
-        { name = "Major Healing Potion", icon = 134834,    total = 215 },
+        { name = "Mend Pet",             icon = icons.pet, total = 372, manaSpent = 240, overheal = 124, rawTotal = 496, overhealPct = 25.0, wastedMana = 60 },
+        { name = "Major Healing Potion", icon = 134834,    total = 215, manaSpent = 0,   overheal = 35,  rawTotal = 250, overhealPct = 14.0, wastedMana = 0  },
     }
     local healTotal = 587
+    local manaStats = {
+        dmgManaTotal    = 485,
+        healManaTotal   = 240,
+        totalManaSpent  = 725,
+        overhealTotal   = 159,
+        wastedManaTotal = 60,
+    }
     local procEntries = {
         { name = "Thrash",        icon = icons.thrash,   count = 2 },
         { name = "Quick Strikes", icon = icons.qs,       count = 2 },
@@ -1025,7 +1032,7 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
     if seedTimelineIfEmpty and ns.TimelineBuilder and ns.TimelineBuilder.GetLastSnapshot and not ns.TimelineBuilder:GetLastSnapshot() then
         local dmgTracks = {
             {
-                name = "Serpent Sting", icon = icons.serpent, total = 393, school = 8,
+                name = "Serpent Sting", icon = icons.serpent, total = 393, school = 8, manaSpent = 145,
                 hits = {
                     { t = 3.0, damage = 131, isCrit = false, targetType = "Beast" },
                     { t = 6.0, damage = 131, isCrit = false, targetType = "Beast" },
@@ -1033,14 +1040,14 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
                 },
             },
             {
-                name = "Mongoose Bite", icon = icons.mongoose, total = 312, school = 1,
+                name = "Mongoose Bite", icon = icons.mongoose, total = 312, school = 1, manaSpent = 70,
                 hits = {
                     { t = 5.4, damage = 104, isCrit = false, targetType = "Beast" },
                     { t = 12.1, damage = 208, isCrit = true, targetType = "Beast" },
                 },
             },
             {
-                name = "Melee", icon = icons.melee, total = 252, school = 1,
+                name = "Melee", icon = icons.melee, total = 252, school = 1, manaSpent = 0,
                 hits = {
                     { t = 0.8,  damage = 36, isCrit = false, targetType = "Beast" },
                     { t = 3.2,  damage = 36, isCrit = false, targetType = "Beast" },
@@ -1052,14 +1059,14 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
                 },
             },
             {
-                name = "Raptor Strike", icon = icons.raptor, total = 247, school = 1,
+                name = "Raptor Strike", icon = icons.raptor, total = 247, school = 1, manaSpent = 110,
                 hits = {
                     { t = 2.1, damage = 112, isCrit = false, targetType = "Beast" },
                     { t = 9.4, damage = 135, isCrit = true,  targetType = "Beast" },
                 },
             },
             {
-                name = "Immolation Trap", icon = icons.immo, total = 108, school = 4,
+                name = "Immolation Trap", icon = icons.immo, total = 108, school = 4, manaSpent = 160,
                 hits = {
                     { t = 4.5, damage = 54, isCrit = false, targetType = "Beast" },
                     { t = 7.5, damage = 54, isCrit = false, targetType = "Beast" },
@@ -1080,17 +1087,18 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
             duration = 18.0,
             grandTotal = previewTotal,
             healTotal = healTotal,
+            manaStats = manaStats,
             damageTracks = dmgTracks,
             healTracks = {
                 {
-                    name = "Mend Pet", icon = icons.pet, total = 372,
+                    name = "Mend Pet", icon = icons.pet, total = 372, manaSpent = 240, overheal = 124, overhealPct = 25.0, wastedMana = 60,
                     hits = {
                         { t = 4.0, damage = 186, isCrit = false, isHeal = true, targetName = "Bjork" },
                         { t = 7.0, damage = 186, isCrit = false, isHeal = true, targetName = "Bjork" },
                     },
                 },
                 {
-                    name = "Major Healing Potion", icon = 134834, total = 215,
+                    name = "Major Healing Potion", icon = 134834, total = 215, manaSpent = 0, overheal = 35, overhealPct = 14.0, wastedMana = 0,
                     hits = {
                         { t = 10.5, damage = 215, isCrit = false, isHeal = true },
                     },
@@ -1118,6 +1126,7 @@ function ns.BuildSampleCombatPreview(seedTimelineIfEmpty)
         summaryEntries = summaryEntries,
         healEntries = healEntries,
         healTotal = healTotal,
+        manaStats = manaStats,
         procEntries = procEntries,
         buffEntries = buffEntries,
     }

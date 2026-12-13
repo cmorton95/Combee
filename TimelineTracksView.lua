@@ -240,6 +240,63 @@ local function OnDotEnter(btn)
             GameTooltip:AddLine("Target Type: " .. hit.targetType, 0.72, 0.78, 0.84)
         end
     end
+
+    local td = btn.trackData
+    if td and (ns.db == nil or ns.db.showManaEfficiency ~= false) then
+        local isHeal = (btn.dotKind == "heal")
+        if td.manaSpent and td.manaSpent > 0 then
+            local effStr = ns.FormatManaEfficiency and ns.FormatManaEfficiency(td.total or 0, td.manaSpent, isHeal, false) or nil
+            if effStr then
+                GameTooltip:AddLine("Fight Mana: " .. (FormatNumber(td.manaSpent) or "0") .. " MP (" .. effStr .. ")", 0.48, 0.78, 1.0)
+            else
+                GameTooltip:AddLine("Fight Mana: " .. (FormatNumber(td.manaSpent) or "0") .. " MP", 0.48, 0.78, 1.0)
+            end
+        end
+        if isHeal and td.overheal and td.overheal > 0 then
+            local prefix = td.overhealEstimated and "~" or ""
+            GameTooltip:AddLine(string.format("Overhealing: %s%s (%s%.0f%%)",
+                prefix, FormatNumber(td.overheal) or "0", prefix, td.overhealPct or 0), 1.0, 0.72, 0.34)
+            if td.wastedMana and td.wastedMana > 0 then
+                GameTooltip:AddLine("Overheal Cost: " .. prefix .. (FormatNumber(td.wastedMana) or "0") .. " MP wasted", 1.0, 0.56, 0.36)
+            end
+        end
+    end
+    GameTooltip:Show()
+end
+
+local function OnLabelRowEnter(lr)
+    if not GameTooltip or not lr.trackData then return end
+    local td = lr.trackData
+    local isHeal = (lr.trackKind == "heal")
+    GameTooltip:SetOwner(lr, "ANCHOR_RIGHT")
+    GameTooltip:ClearLines()
+    GameTooltip:AddLine(td.name or (isHeal and "Heal" or "Attack"), 1, 1, 1)
+    if isHeal then
+        GameTooltip:AddLine("Effective Healing: " .. (FormatNumber(td.total or 0) or "0"), 0.45, 0.96, 0.55)
+    else
+        GameTooltip:AddLine("Total Damage: " .. (FormatNumber(td.total or 0) or "0"), 0.90, 0.93, 0.97)
+    end
+    if td.hits and #td.hits > 0 then
+        GameTooltip:AddLine("Events: " .. tostring(#td.hits), 0.75, 0.80, 0.86)
+    end
+    if ns.db == nil or ns.db.showManaEfficiency ~= false then
+        if td.manaSpent and td.manaSpent > 0 then
+            local effStr = ns.FormatManaEfficiency and ns.FormatManaEfficiency(td.total or 0, td.manaSpent, isHeal, false) or nil
+            if effStr then
+                GameTooltip:AddLine("Mana Spent: " .. (FormatNumber(td.manaSpent) or "0") .. " MP (" .. effStr .. ")", 0.48, 0.78, 1.0)
+            else
+                GameTooltip:AddLine("Mana Spent: " .. (FormatNumber(td.manaSpent) or "0") .. " MP", 0.48, 0.78, 1.0)
+            end
+        end
+        if isHeal and td.overheal and td.overheal > 0 then
+            local prefix = td.overhealEstimated and "~" or ""
+            GameTooltip:AddLine(string.format("Overhealing: %s%s (%s%.0f%%)",
+                prefix, FormatNumber(td.overheal) or "0", prefix, td.overhealPct or 0), 1.0, 0.72, 0.34)
+            if td.wastedMana and td.wastedMana > 0 then
+                GameTooltip:AddLine("Overheal Cost: " .. prefix .. (FormatNumber(td.wastedMana) or "0") .. " MP wasted", 1.0, 0.56, 0.36)
+            end
+        end
+    end
     GameTooltip:Show()
 end
 
@@ -396,6 +453,8 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
             lr.nameFS = UI.MakeText(lr, 11, th.text, "LEFT", true)
             lr.valFS = UI.MakeText(lr, 11, th.dim, "RIGHT", true)
             lr.valFS:SetPoint("RIGHT", -6, 0)
+            lr:SetScript("OnEnter", OnLabelRowEnter)
+            lr:SetScript("OnLeave", OnPooledItemLeave)
             self.labelRowFrames[i] = lr
         end
 
@@ -415,6 +474,9 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
 
         if tr.kind == "header" then
             sectionRowIdx = 0
+            lr.trackData = nil
+            lr.trackKind = nil
+            lr:EnableMouse(false)
             lr:SetSize(innerLabelW, HEADER_HEIGHT)
             lr:SetPoint("TOPLEFT", self.labelContent, "TOPLEFT", 0, tr.y)
             lr.bg:SetColorTexture(pp.hdrLblBg[1], pp.hdrLblBg[2], pp.hdrLblBg[3], pp.hdrLblBg[4])
@@ -457,6 +519,16 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
             lr.nameFS:SetTextColor(th.text[1], th.text[2], th.text[3], 0.95)
             lr.nameFS:SetText(d.name or "")
 
+            if tr.kind == "damage" or tr.kind == "heal" then
+                lr.trackData = d
+                lr.trackKind = tr.kind
+                lr:EnableMouse(true)
+            else
+                lr.trackData = nil
+                lr.trackKind = nil
+                lr:EnableMouse(false)
+            end
+
             if tr.kind == "damage" then
                 if (d.total or 0) <= 0 and d.hits and #d.hits > 0 then
                     local missCol = GetMissColor()
@@ -492,6 +564,7 @@ function TimelineTracksView:RebuildRows(snapshot, viewState, th)
     end
 
     for i = #self.builtTracks + 1, #self.labelRowFrames do
+        HideTooltipIfOwned(self.labelRowFrames[i])
         self.labelRowFrames[i]:Hide()
         if self.plotRowFrames[i] then self.plotRowFrames[i]:Hide() end
     end
@@ -561,6 +634,7 @@ function TimelineTracksView:Render(snapshot, viewState, th, geom)
 
                     b.dotKind        = isHealTrack and "heal" or "damage"
                     b.trackName      = td.name
+                    b.trackData      = td
                     b.hitData        = hit
                     b.isGroupLimited = isGroupLimited
                     b.procData       = nil
@@ -652,10 +726,11 @@ function TimelineTracksView:Render(snapshot, viewState, th, geom)
                     b:ClearAllPoints()
                     b:SetPoint("CENTER", self.plotContent, "TOPLEFT", x, centerY)
 
-                    b.dotKind  = "proc"
-                    b.procData = pd
-                    b.procTime = pt
-                    b.hitData  = nil
+                    b.dotKind   = "proc"
+                    b.procData  = pd
+                    b.procTime  = pt
+                    b.hitData   = nil
+                    b.trackData = nil
 
                     layoutSymmetricDot(b, 8, 2)
                     b.halo:SetColorTexture(procCol[1], procCol[2], procCol[3], 0.32)

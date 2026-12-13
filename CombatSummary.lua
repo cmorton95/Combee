@@ -844,7 +844,7 @@ function CombatSummaryWindow:PaintBackdrop()
     ns.UI.SetEdgesColor(ui.summaryEdges, th.line, bgAlpha > 0.05 and math.min(0.95, bgAlpha + 0.15) or 0)
 end
 
-function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
+function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal, manaStats)
     local db = ns.db
     local th = ns.GetTheme()
     local fontPath = ns.GetFontPath()
@@ -864,6 +864,29 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
     local hasHeals = (db.summaryShowHealing ~= false) and type(healEntries) == "table" and #healEntries > 0 and healTotal and healTotal > 0
     local hasProcs = (db.summaryShowProcs ~= false) and type(procEntries) == "table" and #procEntries > 0
     local hasBuffs = db.showBuffImpact and (db.summaryShowBuffs ~= false) and type(buffEntries) == "table" and #buffEntries > 0
+    local showEff = (db.showManaEfficiency ~= false)
+
+    local dmgManaTot = manaStats and ns.SafeNumber(manaStats.dmgManaTotal) or nil
+    if not dmgManaTot and hasDmg then
+        dmgManaTot = 0
+        for i = 1, #entries do
+            dmgManaTot = dmgManaTot + (ns.SafeNumber(entries[i].manaSpent) or 0)
+        end
+    end
+    local healManaTot = manaStats and ns.SafeNumber(manaStats.healManaTotal) or nil
+    local overhealTot = manaStats and ns.SafeNumber(manaStats.overhealTotal) or nil
+    local wastedManaTot = manaStats and ns.SafeNumber(manaStats.wastedManaTotal) or nil
+    if hasHeals and (not healManaTot or not overhealTot or not wastedManaTot) then
+        healManaTot = 0
+        overhealTot = 0
+        wastedManaTot = 0
+        for i = 1, #healEntries do
+            local he = healEntries[i]
+            healManaTot = healManaTot + (ns.SafeNumber(he.manaSpent) or 0)
+            overhealTot = overhealTot + (ns.SafeNumber(he.overheal) or 0)
+            wastedManaTot = wastedManaTot + (ns.SafeNumber(he.wastedMana) or 0)
+        end
+    end
 
     self:PaintBackdrop()
 
@@ -881,15 +904,29 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
 
     if hasDmg then
         local topVal = math.max(1, entries[1].total or grandTotal)
+        local dmgHeader = "Combat  |cffffffff" .. (FormatNumber(grandTotal) or "0") .. "|r"
+        if showEff and dmgManaTot and dmgManaTot > 0 then
+            local effStr = ns.FormatManaEfficiency(grandTotal, dmgManaTot, false, false)
+            if effStr then
+                dmgHeader = dmgHeader .. "  |cff7fc8ff" .. effStr .. "|r"
+            end
+        end
         sharedOpts.headerColor = th.accent
-        sharedOpts.headerText = "Combat  |cffffffff" .. (FormatNumber(grandTotal) or "0") .. "|r"
+        sharedOpts.headerText = dmgHeader
         sharedOpts.defaultName = "Attack"
         sharedOpts.barAlpha = 0.17
         sharedOpts.describeEntry = function(e)
             local pct = math.floor((e.total / grandTotal) * 100 + 0.5)
             local frac = ns.Clamp(e.total / topVal, 0.04, 1)
             local col = ns.ResolveSchoolColor(e.school, db.colors.damage)
-            return col, string.format("%s |cff9aa3ad%d%%|r", FormatNumber(e.total) or "0", pct), frac
+            local valTxt = string.format("%s |cff9aa3ad%d%%|r", FormatNumber(e.total) or "0", pct)
+            if showEff and (e.manaSpent or 0) > 0 then
+                local rowEff = ns.FormatManaEfficiency(e.total, e.manaSpent, false, true)
+                if rowEff then
+                    valTxt = valTxt .. " |cff7fc8ff" .. rowEff .. "|r"
+                end
+            end
+            return col, valTxt, frac
         end
         y = self:RenderSection("damage", maxAbilities, entries, y, padX, sharedOpts)
     else
@@ -900,15 +937,42 @@ function CombatSummaryWindow:RenderContents(entries, grandTotal, procEntries, bu
         if hasDmg then y = y - 7 end
         local healCol = (db.colors and db.colors.heal) or ns.DEFAULTS.colors.heal
         local topHeal = math.max(1, healEntries[1].total or healTotal)
+        local healHeader = "Healing  |cffffffff" .. (FormatNumber(healTotal) or "0") .. "|r"
+        if showEff then
+            local rawHealTot = healTotal + (overhealTot or 0)
+            local ohPct = (rawHealTot > 0 and (overhealTot or 0) > 0) and math.floor(((overhealTot / rawHealTot) * 100) + 0.5) or 0
+            local hEffStr = (healManaTot and healManaTot > 0) and ns.FormatManaEfficiency(healTotal, healManaTot, true, true) or nil
+            if ohPct > 0 then
+                local wastePart = ((wastedManaTot or 0) > 0) and (" -" .. (FormatNumber(wastedManaTot) or "0") .. "MP") or ""
+                healHeader = healHeader .. string.format(" |cffe6b86a%d%% OH%s|r", ohPct, wastePart)
+            end
+            if hEffStr then
+                healHeader = healHeader .. " |cff7fc8ff" .. hEffStr .. "|r"
+            end
+        end
         sharedOpts.headerColor = healCol
-        sharedOpts.headerText = "Healing  |cffffffff" .. (FormatNumber(healTotal) or "0") .. "|r"
+        sharedOpts.headerText = healHeader
         sharedOpts.defaultName = "Heal"
         sharedOpts.barAlpha = 0.16
         sharedOpts.describeEntry = function(he)
             local ht = he.total or 0
             local hPct = math.floor((ht / healTotal) * 100 + 0.5)
             local frac = ns.Clamp(ht / topHeal, 0.06, 1)
-            return healCol, string.format("%s |cff9aa3ad%d%%|r", FormatNumber(ht) or "0", hPct), frac
+            local valTxt = string.format("%s |cff9aa3ad%d%%|r", FormatNumber(ht) or "0", hPct)
+            if showEff then
+                local oh = ns.SafeNumber(he.overheal) or 0
+                local ohP = (ht + oh > 0 and oh > 0) and math.floor((oh / (ht + oh)) * 100 + 0.5) or 0
+                if ohP > 0 then
+                    valTxt = valTxt .. string.format(" |cffe6b86a%d%%OH|r", ohP)
+                end
+                if (he.manaSpent or 0) > 0 then
+                    local rowEff = ns.FormatManaEfficiency(ht, he.manaSpent, true, true)
+                    if rowEff then
+                        valTxt = valTxt .. " |cff7fc8ff" .. rowEff .. "|r"
+                    end
+                end
+            end
+            return healCol, valTxt, frac
         end
         y = self:RenderSection("healing", SUMMARY_MAX_HEALS, healEntries, y, padX, sharedOpts)
     else
@@ -1081,7 +1145,7 @@ function CombatSummaryWindow:ApplyLayout()
     if self.rt.summaryVisible and self.rt.lastSummaryArgs
         and not (self.beeAnimator:IsActive() and self.beeAnimator:GetPhase() == "SUCK") then
         local args = self.rt.lastSummaryArgs
-        self:RenderContents(args[1], args[2], args[3], args[4], args[5], args[6])
+        self:RenderContents(args[1], args[2], args[3], args[4], args[5], args[6], args[7])
         if ui.summaryFrame and self.rt.summaryHoldElapsed >= 0.15 then
             ui.summaryFrame:SetAlpha(self:GetSummaryOpacity())
         end
@@ -1113,10 +1177,10 @@ function CombatSummaryWindow:OnCombatFinalized(report)
     local shownProcs = (ns.db.summaryShowProcs ~= false) and rawProcs or {}
     local shownBuffs = (ns.db.showBuffImpact and ns.db.summaryShowBuffs ~= false) and rawBuffs or {}
     local shownHeals = (ns.db.summaryShowHealing ~= false) and (report.healEntries or {}) or {}
-    self:Show(report.entries, report.grandTotal, shownProcs, shownBuffs, shownHeals, report.healTotal or 0)
+    self:Show(report.entries, report.grandTotal, shownProcs, shownBuffs, shownHeals, report.healTotal or 0, report.manaStats)
 end
 
-function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
+function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal, manaStats)
     if ns.IsCombatActive() then return end
     local ui = self.ui
     if not ui.sumAnchor or not ui.summaryFrame or not ns.db or not ns.IsFeatureActive("combatSummary") then return end
@@ -1135,10 +1199,10 @@ function CombatSummaryWindow:Show(entries, grandTotal, procEntries, buffEntries,
     end
 
     self.beeAnimator:Stop(false)
-    self.rt.lastSummaryArgs = { entries, grandTotal, procEntries, buffEntries, healEntries, healTotal }
+    self.rt.lastSummaryArgs = { entries, grandTotal, procEntries, buffEntries, healEntries, healTotal, manaStats }
     self.rt.summaryVisible = true
     self.rt.summaryHoldElapsed = 0
-    self:RenderContents(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal)
+    self:RenderContents(entries, grandTotal, procEntries, buffEntries, healEntries, healTotal, manaStats)
 
     if ui.summaryHintFS then ui.summaryHintFS:Hide() end
     if ui.summaryClickBtn then ui.summaryClickBtn:SetShown(self:IsTimelineClickable()) end
@@ -1155,7 +1219,7 @@ function CombatSummaryWindow:RunTestPreview()
     end
 
     local sample = ns.BuildSampleCombatPreview(true)
-    self:Show(sample.summaryEntries, sample.previewTotal, sample.procEntries, sample.buffEntries, sample.healEntries, sample.healTotal)
+    self:Show(sample.summaryEntries, sample.previewTotal, sample.procEntries, sample.buffEntries, sample.healEntries, sample.healTotal, sample.manaStats)
 end
 
 function CombatSummaryWindow:SetFeatureActive(activeFlag)
@@ -1205,7 +1269,7 @@ ns.RegisterFeature({
         end
     end,
     onSettingsChanged = function(kind)
-        if (kind == "colors" or kind == "typography" or kind == "buffImpact")
+        if (kind == "colors" or kind == "typography" or kind == "buffImpact" or kind == "manaEfficiency")
             and ns.CombatSummary and ns.CombatSummary.ApplyLayout then
             ns.CombatSummary:ApplyLayout()
         end

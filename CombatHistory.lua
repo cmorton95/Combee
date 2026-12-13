@@ -100,11 +100,55 @@ function CombatHistoryClass:SanitizeTimelineForSave(tl)
             }
         end
         cleanDamage[#cleanDamage + 1] = {
-            name   = ns.SafeString(dt.name) or "Attack",
-            icon   = ns.SafeNumber(dt.icon) or ns.SafeString(dt.icon),
-            total  = ns.SafeNumber(dt.total) or 0,
-            school = ns.SafeNumber(dt.school) or 1,
-            hits   = hits,
+            name      = ns.SafeString(dt.name) or "Attack",
+            icon      = ns.SafeNumber(dt.icon) or ns.SafeString(dt.icon),
+            total     = ns.SafeNumber(dt.total) or 0,
+            school    = ns.SafeNumber(dt.school) or 1,
+            manaSpent = ns.SafeNumber(dt.manaSpent),
+            hits      = hits,
+        }
+    end
+
+    local cleanHeals = {}
+    for i = 1, #(tl.healTracks or {}) do
+        local ht = tl.healTracks[i]
+        local srcHits = ht.hits or {}
+        local step = (#srcHits > MAX_PERSISTED_HITS) and math.ceil(#srcHits / MAX_PERSISTED_HITS) or 1
+        local hits = {}
+        for idx = 1, #srcHits, step do
+            local h = srcHits[idx]
+            hits[#hits + 1] = {
+                t           = ns.SafeNumber(h.t) or 0,
+                damage      = ns.SafeNumber(h.damage) or 0,
+                isCrit      = ns.SafeBool(h.isCrit),
+                isEstimated = ns.SafeBool(h.isEstimated) or nil,
+                targetName  = ns.SafeString(h.targetName),
+                -- h.rawAmount is omitted so secret values never touch SavedVariables
+            }
+        end
+        cleanHeals[#cleanHeals + 1] = {
+            name              = ns.SafeString(ht.name) or "Heal",
+            icon              = ns.SafeNumber(ht.icon) or ns.SafeString(ht.icon),
+            total             = ns.SafeNumber(ht.total) or 0,
+            manaSpent         = ns.SafeNumber(ht.manaSpent),
+            overheal          = ns.SafeNumber(ht.overheal),
+            overhealPct       = ns.SafeNumber(ht.overhealPct),
+            wastedMana        = ns.SafeNumber(ht.wastedMana),
+            overhealEstimated = ns.SafeBool(ht.overhealEstimated) or nil,
+            hits              = hits,
+        }
+    end
+
+    local cleanManaStats = nil
+    if type(tl.manaStats) == "table" then
+        local ms = tl.manaStats
+        cleanManaStats = {
+            dmgManaTotal      = ns.SafeNumber(ms.dmgManaTotal) or 0,
+            healManaTotal     = ns.SafeNumber(ms.healManaTotal) or 0,
+            totalManaSpent    = ns.SafeNumber(ms.totalManaSpent) or 0,
+            overhealTotal     = ns.SafeNumber(ms.overhealTotal) or 0,
+            overhealEstimated = ns.SafeBool(ms.overhealEstimated) or nil,
+            wastedManaTotal   = ns.SafeNumber(ms.wastedManaTotal) or 0,
         }
     end
 
@@ -148,9 +192,12 @@ function CombatHistoryClass:SanitizeTimelineForSave(tl)
         limitedHits  = ns.SafeBool(tl.limitedHits),
         duration     = ns.SafeNumber(tl.duration) or 1.0,
         grandTotal   = ns.SafeNumber(tl.grandTotal) or 0,
+        healTotal    = ns.SafeNumber(tl.healTotal) or 0,
         damageTracks = cleanDamage,
+        healTracks   = cleanHeals,
         buffTracks   = cleanBuffs,
         procTracks   = cleanProcs,
+        manaStats    = cleanManaStats,
     }
 end
 
@@ -183,8 +230,12 @@ function CombatHistoryClass:StitchTimelineSlices(slices, actorName, actorTotal, 
     local hitsBySpell = {}
     local metaBySpell = {}
     local extraSpellOrder = {}
+    local healBySpell = {}
+    local healSpellOrder = {}
+    local healTotalSum = 0
     local buffIvsByName = {}
     local procPtsByName = {}
+    local stitchedManaStats = nil
     local anyLimited = (not isLocal)
     local allUntracked = (not isLocal)
 
@@ -195,18 +246,44 @@ function CombatHistoryClass:StitchTimelineSlices(slices, actorName, actorTotal, 
         if tl then
             if tl.limitedHits then anyLimited = true end
             if not tl.untrackedGroup then allUntracked = false end
+            healTotalSum = healTotalSum + (ns.SafeNumber(tl.healTotal) or 0)
+
+            if type(tl.manaStats) == "table" then
+                local ms = tl.manaStats
+                if not stitchedManaStats then
+                    stitchedManaStats = {
+                        dmgManaTotal      = 0,
+                        healManaTotal     = 0,
+                        totalManaSpent    = 0,
+                        overhealTotal     = 0,
+                        overhealEstimated = false,
+                        wastedManaTotal   = 0,
+                    }
+                end
+                stitchedManaStats.dmgManaTotal    = stitchedManaStats.dmgManaTotal + (ns.SafeNumber(ms.dmgManaTotal) or 0)
+                stitchedManaStats.healManaTotal   = stitchedManaStats.healManaTotal + (ns.SafeNumber(ms.healManaTotal) or 0)
+                stitchedManaStats.totalManaSpent  = stitchedManaStats.totalManaSpent + (ns.SafeNumber(ms.totalManaSpent) or 0)
+                stitchedManaStats.overhealTotal   = stitchedManaStats.overhealTotal + (ns.SafeNumber(ms.overhealTotal) or 0)
+                stitchedManaStats.wastedManaTotal = stitchedManaStats.wastedManaTotal + (ns.SafeNumber(ms.wastedManaTotal) or 0)
+                if ms.overhealEstimated then
+                    stitchedManaStats.overhealEstimated = true
+                end
+            end
 
             for i = 1, #(tl.damageTracks or {}) do
                 local dt = tl.damageTracks[i]
                 local hList = hitsBySpell[dt.name]
+                local meta = metaBySpell[dt.name]
                 if not hList then
                     hList = {}
                     hitsBySpell[dt.name] = hList
-                    metaBySpell[dt.name] = { icon = dt.icon, school = dt.school or 1 }
+                    meta = { icon = dt.icon, school = dt.school or 1, manaSpent = 0 }
+                    metaBySpell[dt.name] = meta
                     extraSpellOrder[#extraSpellOrder + 1] = dt.name
-                elseif not metaBySpell[dt.name].icon and dt.icon then
-                    metaBySpell[dt.name].icon = dt.icon
+                elseif not meta.icon and dt.icon then
+                    meta.icon = dt.icon
                 end
+                meta.manaSpent = (meta.manaSpent or 0) + (ns.SafeNumber(dt.manaSpent) or 0)
                 local srcHits = dt.hits or {}
                 for j = 1, #srcHits do
                     if #hList >= MAX_STITCHED_HITS then break end
@@ -220,6 +297,49 @@ function CombatHistoryClass:StitchTimelineSlices(slices, actorName, actorTotal, 
                         missType    = h.missType,
                         isEstimated = h.isEstimated,
                         targetType  = h.targetType,
+                    }
+                end
+            end
+
+            for i = 1, #(tl.healTracks or {}) do
+                local ht = tl.healTracks[i]
+                local hName = ht.name or "Heal"
+                local hEntry = healBySpell[hName]
+                if not hEntry then
+                    hEntry = {
+                        name              = hName,
+                        icon              = ht.icon,
+                        total             = 0,
+                        manaSpent         = 0,
+                        overheal          = 0,
+                        wastedMana        = 0,
+                        overhealEstimated = false,
+                        hits              = {},
+                    }
+                    healBySpell[hName] = hEntry
+                    healSpellOrder[#healSpellOrder + 1] = hName
+                elseif not hEntry.icon and ht.icon then
+                    hEntry.icon = ht.icon
+                end
+                hEntry.total      = hEntry.total + (ns.SafeNumber(ht.total) or 0)
+                hEntry.manaSpent  = hEntry.manaSpent + (ns.SafeNumber(ht.manaSpent) or 0)
+                hEntry.overheal   = hEntry.overheal + (ns.SafeNumber(ht.overheal) or 0)
+                hEntry.wastedMana = hEntry.wastedMana + (ns.SafeNumber(ht.wastedMana) or 0)
+                if ht.overhealEstimated then
+                    hEntry.overhealEstimated = true
+                end
+                local srcHits = ht.hits or {}
+                local hList = hEntry.hits
+                for j = 1, #srcHits do
+                    if #hList >= MAX_STITCHED_HITS then break end
+                    local h = srcHits[j]
+                    hList[#hList + 1] = {
+                        t           = shift + (ns.SafeNumber(h.t) or 0),
+                        damage      = h.damage,
+                        rawAmount   = h.rawAmount,
+                        isCrit      = h.isCrit,
+                        isEstimated = h.isEstimated,
+                        targetName  = h.targetName,
                     }
                 end
             end
@@ -264,12 +384,15 @@ function CombatHistoryClass:StitchTimelineSlices(slices, actorName, actorTotal, 
     for i = 1, #(spells or {}) do
         local sp = spells[i]
         emittedSpell[sp.name] = true
+        local m = metaBySpell[sp.name]
+        local spMana = (m and m.manaSpent and m.manaSpent > 0) and m.manaSpent or ns.SafeNumber(sp.manaSpent)
         damageTracks[#damageTracks + 1] = {
-            name   = sp.name,
-            icon   = sp.icon,
-            total  = sp.total,
-            school = sp.school or 1,
-            hits   = hitsBySpell[sp.name] or {},
+            name      = sp.name,
+            icon      = sp.icon,
+            total     = sp.total,
+            school    = sp.school or 1,
+            manaSpent = (spMana and spMana > 0) and spMana or nil,
+            hits      = hitsBySpell[sp.name] or {},
         }
     end
     for i = 1, #extraSpellOrder do
@@ -278,14 +401,35 @@ function CombatHistoryClass:StitchTimelineSlices(slices, actorName, actorTotal, 
             emittedSpell[sName] = true
             local m = metaBySpell[sName] or {}
             damageTracks[#damageTracks + 1] = {
-                name   = sName,
-                icon   = m.icon,
-                total  = 0,
-                school = m.school or 1,
-                hits   = hitsBySpell[sName],
+                name      = sName,
+                icon      = m.icon,
+                total     = 0,
+                school    = m.school or 1,
+                manaSpent = (m.manaSpent and m.manaSpent > 0) and m.manaSpent or nil,
+                hits      = hitsBySpell[sName],
             }
         end
     end
+
+    local healTracks = {}
+    for i = 1, #healSpellOrder do
+        local hEntry = healBySpell[healSpellOrder[i]]
+        if hEntry then
+            local rawTotal = (hEntry.total or 0) + (hEntry.overheal or 0)
+            healTracks[#healTracks + 1] = {
+                name              = hEntry.name,
+                icon              = hEntry.icon,
+                total             = hEntry.total,
+                manaSpent         = (hEntry.manaSpent > 0) and hEntry.manaSpent or nil,
+                overheal          = (hEntry.overheal > 0) and hEntry.overheal or nil,
+                overhealPct       = (rawTotal > 0 and hEntry.overheal > 0) and ((hEntry.overheal / rawTotal) * 100) or nil,
+                wastedMana        = (hEntry.wastedMana > 0) and hEntry.wastedMana or nil,
+                overhealEstimated = hEntry.overhealEstimated or nil,
+                hits              = hEntry.hits,
+            }
+        end
+    end
+    table.sort(healTracks, ns.SortByTotalDesc)
 
     local buffTracks = {}
     for i = 1, #(buffs or {}) do
@@ -318,9 +462,12 @@ function CombatHistoryClass:StitchTimelineSlices(slices, actorName, actorTotal, 
         untrackedGroup = allUntracked or nil,
         duration       = math.max(1.0, totalDuration or 1.0),
         grandTotal     = actorTotal or 0,
+        healTotal      = healTotalSum,
         damageTracks   = damageTracks,
+        healTracks     = healTracks,
         buffTracks     = buffTracks,
         procTracks     = procTracks,
+        manaStats      = stitchedManaStats,
     }
 end
 
@@ -786,12 +933,13 @@ function CombatHistoryClass:PackLocalActor(localData, guid, shortName, classFile
             local e = localData.entries[i]
             local et = math.floor((ns.SafeNumber(e.total) or 0) + 0.5)
             spells[#spells + 1] = {
-                name   = ns.SafeString(e.name) or "Attack",
-                icon   = ns.SafeNumber(e.icon) or ns.SafeString(e.icon),
-                total  = et,
-                pct    = (total > 0) and ((et / total) * 100) or 0,
-                school = ns.SafeNumber(e.school) or 1,
-                isPet  = ns.SafeBool(e.isPet),
+                name      = ns.SafeString(e.name) or "Attack",
+                icon      = ns.SafeNumber(e.icon) or ns.SafeString(e.icon),
+                total     = et,
+                pct       = (total > 0) and ((et / total) * 100) or 0,
+                school    = ns.SafeNumber(e.school) or 1,
+                isPet     = ns.SafeBool(e.isPet),
+                manaSpent = ns.SafeNumber(e.manaSpent),
             }
         end
     elseif total > 0 then
